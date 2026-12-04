@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 
-@theme {
+@theme static {
     --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
     --font-waze: 'Boing', 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
@@ -55,6 +55,12 @@
     --color-w-grey-600: #72767d;
     --color-w-grey-800: #3c4043;
     --color-w-grey-900: #202124;
+
+    @keyframes border-sway {
+        from { transform: rotate(45deg); }
+        to { transform: rotate(315deg); }
+    }
+
 }
 
 @layer base {
