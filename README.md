@@ -1,3 +1,5 @@
+![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/darkestways/wazetoolsau.com/pages.yml?branch=master&event=push&style=flat&logo=github&label=Deployment&link=https%3A%2F%2Fwazetoolsau.com)
+
 # WazeToolsAU Website
 
 This project runs a Jekyll website and uses Tailwind CSS.
