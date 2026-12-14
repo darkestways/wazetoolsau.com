@@ -2,7 +2,7 @@
 // @name            WME Send to Discord (Reloaded)
 // @namespace       https://greasyfork.org/en/users/1558508-darkest-ways-waze
 // @description     Script to send unlock/closures/Validations requests to Discord
-// @version         2026.12.04.01
+// @version         2026.12.14.01
 // @author          DarkestWays
 // @match           *://*.waze.com/*editor*
 // @exclude         *://*.waze.com/user/editor*
@@ -31,11 +31,11 @@
 /* global I18n */
 /* global discordMarkdown */
 /* global getWmeSdk */
-/* global OpenLayers */
 /* global unsafeWindow */
 /* global turf */
 /* global SHEETS_API */
 /* global SUPPORTED_LANG */
+/* global COUNTRY_DB */
 /* global COUNTRY_LOCKS_DB */
 /* global STATE_DB */
 /* global LANG_DB */
@@ -43,14 +43,15 @@
 /* global trustedTypes */
 /* eslint-enable no-redeclare */
 
-/**
- * Common WME SDK typings for reference:
- * @typedef Street
- * @typedef Segment
+/*
+ * To use WME SDK types/interfaces that aren't normally supported in JSDoc:
+ *
+ * `\/** @param {import('wme-sdk-typings').WmeSDK} *\/`
+ *
  */
 'use strict';
 
-/**
+/*
  * This version of the script is based on last available version of WME Send to Discord (2024.01.14.01), available from
  * https://www.waze-austria.at/index.php/wme-erweiterungen/wme-send-to-discord
  * Old defunct script (while the link is active): https://wms.kbox.at/WME_Send_to_Discord.user.js
@@ -125,7 +126,12 @@ const _WHATS_NEW_LIST = { // New in this version
     '2026.11.26.01': "<b>New Feature(s):</b><ul><li>Show real preview of Discord messages, with fallback to Discord Markdown in plain-text.</li></ul><b>Bug Fix(es):</b><ul><li>Fix issue with footer info formatting</li></ul>",
     '2026.11.27.01': "<b>New Feature(s):</b><ul><li>Show bot APP tag in preview, just like Discord</li><li>Show a link under settings tab if new version is available.</li></ul>",
     '2026.11.28.01': "<b>Change(s):</b><ul><li>Update styling for preview</li></ul>",
-    '2026.12.04.01': "<b>Change(s):</b><ul><li>Add missing Font Awesome icons</li></ul>"
+    '2026.12.04.01': "<b>Change(s):</b><ul><li>Add missing Font Awesome icons</li></ul>",
+    '2026.12.09.01': "<b>Change(s):</b><ul><li>Permalinks now use the WME SDK permalink (includes any selected issue)</li></ul>",
+    '2026.12.10.01': "<b>New Feature(s):</b><ul><li>Add a close button to the request dialog box, which doesn't trigger the annoying warning message</li></ul>",
+    '2026.12.11.01': "<b>New Feature(s):</b><ul><li>Automatically selects best Discord Country/State channel for current location, falling back to user's selection in Settings</li></ul>",
+    '2026.12.12.01': "<b>New Feature(s):</b><ul><li>Requests for accepting/rejecting URs can now be made too (if it is outside the editor's Editable Area)</li></ul>",
+    '2026.12.14.01': "<b>New Feature(s):</b><ul><li>Requests for accepting/rejecting ESs can now be made (if an ES is outside the editor's Editable Area or requires a higher ranked Editor)</li></ul>",
 };
 
 // Var declaration
@@ -142,6 +148,20 @@ const WME_HOSTS = {
     prod: 'www.waze.com'
 };
 const PARENT_EDIT_PANEL_ID = 'edit-panel';
+
+/*
+ * Icons for editor ranks - Shown in Discord messages as profile image for the bot.
+ */
+const EDITOR_RANK_ICONS = {
+    1: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L1-2d566b180023a915b5ef.png",
+    2: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L2-4ac9a43269b401094ba0.png",
+    3: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L3-afdd75587143d1a9de0a.png",
+    4: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L4-294df458e118177f72a0.png",
+    5: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L5-20671bc18b98128ba3e9.png",
+    6: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L6-76f995542d507ca58365.png",
+    7: "https://web-assets.waze.com/discuss/prod/original/3X/1/b/1ba208954aff840d1efaed742dde215525667162.png",
+};
+
 /*
 * Types of supported Selected Features in WME SDK:
 */
@@ -182,42 +202,6 @@ const WME_ROAD_TYPES = {
     WALKING_TRAIL: 5,
     WALKWAY: 9,
 };
-/* Icons for editor ranks
-* Icons from USA Wazeopedia (that people don't like :D)
-* 1: "https://web-assets.waze.com/discuss/prod/original/3X/7/b/7b5fe2c5573351bb547f8563eab70275bd52e1cc.png"
-* 2: "https://web-assets.waze.com/discuss/prod/original/3X/b/c/bc4964cd443e87a9f66616b85433c3beb9d67b42.png"
-* 3: "https://web-assets.waze.com/discuss/prod/original/3X/d/e/ded608f14c68d6cf7d14f2ac87adf1e2b9caeffe.png"
-* 4: "https://web-assets.waze.com/discuss/prod/original/3X/7/3/73a9ce3dc9be09ced934e1d04ed29264a5f73805.png"
-* 5: "https://web-assets.waze.com/discuss/prod/original/3X/d/a/dab24865f429ed233a17d4dd0ead6fbc4c0039b8.png"
-* 6: "https://web-assets.waze.com/discuss/prod/original/3X/2/5/251b40060ededb2ff9bfd75eb634025f7893103e.png"
-* 7: "https://web-assets.waze.com/discuss/prod/original/3X/2/8/28ccef00852caee92865967bfed0071a2bfb5603.png"
-*
-* Alternate icons:
-* 1. https://web-assets.waze.com/discuss/prod/original/3X/c/3/c3a264233976f7f2b3b847958468aa1d3eacd3ca.png
-* 2. https://web-assets.waze.com/discuss/prod/original/3X/3/6/36c27cc7f4d0dc556f822dcbc8553dbd5617aa1b.png
-* 3. https://web-assets.waze.com/discuss/prod/original/3X/4/c/4c7014ca7555ad36c2065e1eb46490fc7f842baf.png
-* 4. https://web-assets.waze.com/discuss/prod/original/3X/c/5/c5c72f73cc56597a505d3559a0e5719e01710570.png
-* 5. https://web-assets.waze.com/discuss/prod/original/3X/8/3/83d599e0a1c64e19c29ee6a7750dc84188629c90.png
-* 6. https://web-assets.waze.com/discuss/prod/original/3X/6/e/6e8f070fd650f49b5a63bb784b50f9ac0a637853.png
-*
-* Another set of icons from user profiles; though Discord doesn't display SVG images:
-* 1. https://web-assets.waze.com/webapps/editor-profile/2.2.20-editor-profile-production/assets/L1-2d566b180023a915b5ef.svg
-* 2. https://web-assets.waze.com/webapps/editor-profile/2.2.20-editor-profile-production/assets/L2-4ac9a43269b401094ba0.svg
-* 3. https://web-assets.waze.com/webapps/editor-profile/2.2.20-editor-profile-production/assets/L3-afdd75587143d1a9de0a.svg
-* 4. https://web-assets.waze.com/webapps/editor-profile/2.2.20-editor-profile-production/assets/L4-294df458e118177f72a0.svg
-* 5. https://web-assets.waze.com/webapps/editor-profile/2.2.20-editor-profile-production/assets/L5-20671bc18b98128ba3e9.svg
-* 6. https://web-assets.waze.com/webapps/editor-profile/2.2.20-editor-profile-production/assets/L6-76f995542d507ca58365.svg
-* 7. https://web-assets.waze.com/discuss/prod/original/3X/1/b/1ba208954aff840d1efaed742dde215525667162.png
-* */
-const EDITOR_RANK_ICONS = {
-    1: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L1-2d566b180023a915b5ef.png",
-    2: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L2-4ac9a43269b401094ba0.png",
-    3: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L3-afdd75587143d1a9de0a.png",
-    4: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L4-294df458e118177f72a0.png",
-    5: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L5-20671bc18b98128ba3e9.png",
-    6: "https://assets.wazetoolsau.com/wme-send-to-discord/assets/images/L6-76f995542d507ca58365.png",
-    7: "https://web-assets.waze.com/discuss/prod/original/3X/1/b/1ba208954aff840d1efaed742dde215525667162.png",
-};
 const ACTIONS = {
     unlock: "Unlock",
     lock: "Lock",
@@ -229,6 +213,10 @@ const ACTIONS = {
     sat_images: "New-Satellite-Image",
     city_seeding: "City-Seeding",
     shields: "Road-Shields",
+    mur_solved: "UR-Solved", // WME now calls this MapUpdateRequest, instead of UR
+    mur_rejected: "UR-Not-Identified", // WME now calls this MapUpdateRequest, instead of UR
+    es_accept: "ES-Accept", // Edit Suggestion Accepted
+    es_reject: "ES-Reject", // Edit Suggestion Rejected
 };
 const ACTION_LOCALES = {};
 const ACTION_MIN_ZOOM = {
@@ -238,6 +226,85 @@ const ACTION_MIN_ZOOM = {
     [ACTIONS.city_seeding]: 16, // Street Segments can only be selected at zoom level 16 or higher
     [ACTIONS.shields]: 16, // Street Segments can only be selected at zoom level 16 or higher
 };
+/*
+ * Minimum editor rank (0-based; L1 = 0) required to act on a request, per action.
+ */
+const ACTION_MIN_RANK = {
+    [ACTIONS.closure]: 2,
+    [ACTIONS.open]: 2,
+    [ACTIONS.hazard]: 1,
+    [ACTIONS.city_seeding]: 3,
+    [ACTIONS.sat_images]: 4,
+    [ACTIONS.shields]: 3,
+    [ACTIONS.mur_solved]: 1,
+    [ACTIONS.mur_rejected]: 1,
+    [ACTIONS.es_accept]: 0, // Editors can moderate ES up to their own level in their EA
+    [ACTIONS.es_reject]: 0, // Editors can moderate ES up to their own level in their EA
+};
+
+/*
+ * Types of supported Issue Tracker types in WME SDK:
+ */
+const ISSUE_TYPES = {
+    edit_suggestion: "editSuggestion",
+    map_problem: "mapProblem",
+    map_update_request: "mapUpdateRequest",
+    // place_update_request: "placeUpdateRequest", // Unavailable in WME SDK as of v2.382-8
+};
+/*
+ * Selectors for Issue Tracker panels in WME SDK:
+ */
+const ISSUE_PANEL_SELECTORS = {
+    map_problem: '#ISSUE_WINDOW_MAP_PROBLEM',
+    map_update_request: '#ISSUE_WINDOW_UPDATE_REQUEST',
+    place_update_request: '#ISSUE_WINDOW_PLACE_UPDATE_REQUEST',
+    edit_suggestion: '#ISSUE_WINDOW_MAP_SUGGESTION',
+}
+const ES_STATUS = {
+    accepted: "ACCEPTED",
+    awaiting_removal: "AWAITING_REMOVAL",
+    closed_mixed: "CLOSED_MIXED",
+    open: "OPEN",
+    open_and_closed: "OPEN_AND_CLOSED",
+    rejected: "REJECTED",
+    rejected_appealable: "REJECTED_APPEALABLE",
+}
+/*
+ * Actions that target the open Issue Tracker item (rather than a selected map feature).
+ */
+const ISSUE_ACTION_TYPES = {
+    [ACTIONS.mur_solved]: ISSUE_TYPES.map_update_request,
+    [ACTIONS.mur_rejected]: ISSUE_TYPES.map_update_request,
+    [ACTIONS.es_accept]: ISSUE_TYPES.edit_suggestion,
+    [ACTIONS.es_reject]: ISSUE_TYPES.edit_suggestion,
+};
+const ISSUE_TYPE_LOCALES = {};
+const ISSUE_SUBTYPES = {
+    [ISSUE_TYPES.map_update_request]: {
+        blocked_road: "BLOCKED_ROAD",
+        incorrect_address: "INCORRECT_ADDRESS",
+        incorrect_general_error: "INCORRECT_GENERAL_ERROR",
+        incorrect_junction: "INCORRECT_JUNCTION",
+        incorrect_missing_roundabout: "INCORRECT_MISSING_ROUNDABOUT",
+        incorrect_route: "INCORRECT_ROUTE",
+        incorrect_turn: "INCORRECT_TURN",
+        missing_bridge_overpass: "MISSING_BRIDGE_OVERPASS",
+        missing_exit: "MISSING_EXIT",
+        missing_road: "MISSING_ROAD",
+        turn_not_allowed: "TURN_NOT_ALLOWED",
+        wrong_driving_directions: "WRONG_DRIVING_DIRECTIONS",
+    }
+}
+const ISSUE_SUBTYPE_LOCALES = {
+    [ISSUE_TYPES.map_update_request]: {},
+    [ISSUE_TYPES.edit_suggestion]: {},
+    [ISSUE_TYPES.map_problem]: {},
+};
+/*
+ * Cache for Edit Suggestion lock rank, to avoid repeated API calls for the same ES ID
+ */
+const ES_LOCK_RANKS_CACHE = new Map();
+
 const SAT_IMAGES_REASONS = {
     reason_a: "Sat_Img_Reason_A",
     reason_b: "Sat_Img_Reason_B",
@@ -252,6 +319,7 @@ const SAT_IMAGES_FRESHNESS = {
 }
 const SAT_IMAGES_REASONS_LOCALES = {};
 const SAT_IMAGES_FRESHNESS_LOCALES = {};
+
 const SERVERS = {
     discord: "discord", // Only Discord is supported for now.
     slack: "slack",
@@ -269,6 +337,7 @@ const KEYS_IDS = {
     WMESTDCountry: "WMESTDCountry",
     WMESTDState: "WMESTDState",
     WMESTDServer: "WMESTDServer",
+    WMESTDAutoSelectServer: "WMESTDAutoSelectServer",
     WMESTDLanguage: "WMESTDLanguage",
     WMESTDChannel: "WMESTDChannel", // Never used?
     WMESTDLockContainer: "WMESTDLockContainer",
@@ -288,9 +357,17 @@ const KEYS_IDS = {
     WMESTDIconPrefix: "WMESTDIconPrefix",
     WMESTDLangAlert: "WMESTDLangAlert",
     WMESTDAutoZoom: "WMESTDAutoZoom",
+    WMESTDMurIconContainer: "WMESTDMurIconContainer",
+    WMESTDMurSolved: "WMESTDMurSolved",
+    WMESTDMurRejected: "WMESTDMurRejected",
+    WMESTDESIconContainer: "WMESTDEditSuggestionIconContainer",
+    WMESTDESAccept: "WMESTDEditSuggestionAccept",
+    WMESTDESReject: "WMESTDEditSuggestionReject",
 };
+
 // Icons in variables
-const ICON_HEIGHT = "2rem";
+const ICON_HEIGHT = "1.75rem";
+const ISSUE_PANEL_ICON_HEIGHT = "1.25rem";
 const ICON_SRC = { // TODO: Consider using localisation strings for titles
     discord: {title: "Discord", src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAAXNSR0IB2cksfwAAAARnQU1BAACxjwv8YQUAAAAgY0hSTQAAeiYAAICEAAD6AAAAgOgAAHUwAADqYAAAOpgAABdwnLpRPAAAAAlwSFlzAAAuIwAALiMBeKU/dgAADoZJREFUeNrtnXt0VMd9x7+/uburB0i7EpIQiIeMLD9C/MBQmrT2QY2hjhI/kPBqBbZAj5XiJAYXp6d1EjtVcmyfJpzE9eu4QVosQw1aLQSXtnEc41p23J62R8SYAIcTRTYQMIvey0sSuzu//oFjEOixku7euyvN5789unc09zff+f1+M3dmLqBQKBQKhUKhUCgUCoVCoVAoFAqFQqFQKBQKhUKhmFRQPFSyqMyfaUu0LSbWloCwhIHFYPltb33aHrPr5lzbNVuzWd9n8CEG9gkZbgnL0D5fQ9ZpJYDxGrWqPU8gYQUE7gbozwiYf+1VfNDf+uHtzc0FYTPr6qrufYUgHrmmduATBOxj8HsyKN/2NaQfVAIYhvsrj0xPELO+JIDlBNwHoi9Ecp+U4XVNnrSt5jV+Rz7YdoiIrKNdy8ztBLwnGXuFDP+y8dX0E1NaAEVl/kybLWkVCbgA3AWQNtYyGPj4D/T7G/dtXhIyRQDuwFYiKhv7ncxg+pDBTRJ9Xl999tEpIYA1a445Qkmp9wsSTgbuiaTnjO4GQmsaPek7DA9TZd1zRYLWpsszMB9mYh8uXtzqfS3r40klAKezSSB1+QpNaN8EUAiQTc/ymXm/t/65O4Bavvpv99Z8mmQLatmaJtLAQgNZ7ISwFaRNJ5aJzCIJ4CAEnRNh2R8Wok+j8HmE5UXW+Ix2/kLH9u3ze4fs/VWB50nQBp2fRRLwgYTc3B4K7GxuyB2IWwE4q/6YRpRSQaBHiCg/qk/BqGXmIIhzCDQPwFwGcogoQ4eyzwF8HKATID7J4OPEdIqJfkrAtKg9EnM7iOuDsu/nv/DMOh43AnBW996mgdaDaTUIyWqkPWEphJnxbxJ42Vdv3xvTAiiuOH2dTUs6AMJ01XBRkIKUTq/HsVPPMoV+RdWSTUvcrBo/mgGbXlntPp0VkwIodW+sAdFy1UrRbH/KkEh6LuZCQGlF9xxoloMg2FUzGRAKOPyAXtPg+ngAi/aSanwjXYF4yek8NC0mBOCq7FoB0AOqVQxsf9BcYZ/zlOkhoLCw1Wafk3UAoBtVsxgeB0IEeceO+rTfmeYBUnOyNqrGNy0jtDCJF0zzAMXurhwbrEfUsM/0uYFir8ex23APYIXlR6rxY8ERiE2Fha02QwWwqrzzRgLWKvPHREaYl5KTUWOoAKxW67MgsijrxwaCxA+cNW2phgigtKJrKYAiZfaYcgOZmszYYIwH0CzPAETK6DGWDIIeX1l+1B5VAZRWdC1V8/2xmgwiLcGatiG6HsBi+Z4ydSy7Ado4Vi8QsQCcFV03M+M+ZeUY9wIWR3VUBKBp1u8TkVBmjnkVbHA6D1l1FUBpZecsBpco68bDtADNFY7ZTn09gLA8osvyZ4UxImDtO7oJ4NI0I9Uos8aVG7ijtLr7y7oIwD47owRE2cqq8YZWrYsAWAjV++NzSOiKZEg4ogCKK05fR8CdyppxGQaSE7S0hyckAKslYZ2a9o3rIWH5BARQS8TiYWXFeG5/LHFWdt4wLgGUVD12Jwh5yozxjdCsrnEJgCAeVOabDMkg1oxDALVERCuV9SZDGKCbVrt7bhmTAJxV65eAME+Zb3IQJnH/mAQgSFMrfiZTHgDcO3yoH4JSd2A/iG6Lgbp/wsy7mNFKQp4EQ2NgniBxCzOKdTkAYsIhlvvB+BWDf0OSTrII9YBFNkjkEvA1Iiw1eyjNzFKgf9aO+pntowrAWd4+U7MmnDKz0sxokRT+jq8u7f3hrllc02LJ4/wiAm0a+hi5qLf8BWZ+ZiDc8/IbDbmB4S5zrWtfAFvi0wQuNdemssJb72gYVQCu6p41BO11s5TKzE/wmV//1OcrkZHcs6Lso+T0hPk/IxLfMFKgQT6/aixHt5RU994tIJoApJvkqf7FW2cvGzUHIIjlJkk0xJBrmzyOTZE2PgC8ve22C956xyNg1BpUz3fP9J3+yljP7Wmqc7wTROguMJ80yQksiygJZNBXzFEonmyqTxu352msT/0hwK9GuZJt/aGeojdfzz87ntt31aUflhRcCfBFw4eDoLmude0LRhRAsbsrx4x4ysDbMvDWpomW09V/9FFmPhItDyXpYulI8T4yT5DRIpm/a0ons9iWjSgAK2tfNqFaTFL+3Vjc/kjhgAk/iFIf8jbVZbTo8sSBky8ycMyESaE7RwkB9CUTMv5fNnoc+3Urr/etXfp7AeYghZ7VqzSfb2GQmH9ifBjA4pEFQDDcAxDLRj3L8/lKJIi9Ooeo3+2qSz+sZ5nh8IUmZpYGm3vhvTWfJg0jgFoiolsM7/8cfkd/UfFenXvOW3rX0ffqrE4C7Te2t5ElWSbcOqQAiiu+mQsgxdjkj443bsk4pXe54cC5Fp0r2hKdBuEWgz0ABCyLhxSAVbPdYnRlwOyPRrE+39x+AGd1ExRJf5Sev8P4pJtuHlIABLHQhLFpdxSHlrqVLcLcFSUD9Bje5wg3Dp0DEG4yfvzPKVEsPE2vomSUQiMzHMYn3cMIgBkLTJibmBmNQgsfak0hQqpuRiMxMzoOgOYYHwF47pWHTF7pAXJNGJfO0+vEyyuZnjBD33AmBsdN/dxxZN9G0n0oYJ+9YJAACgtbbWDMNqEuCcIxu0D3TFcTX9U3c8Y9etfRWXEqA8xLTPC6kMQ5gwSQPNMxz6yt3wQRhdVHdL/Osfovi8r8mbrWUCTdZ9p2eykGC0AIbSbMo6y03K/bC6gSd9dfE2iRvo6KrLaExI269X5nkxCCHjfL4Ew0WABEwsSlVWSDNel7ehmWYKmNTrQSjxbVdOiySZbsK1YD9EWzLC4IVwsAWTCXaldV74RDATnu+S4RRet9RkoC23YUFDRrEymktKJ7DkE8b7K9MwYLAGYvriQCCY+zunfcC1Fd1T1fF1FfFUQF2dcv+glQO661fSvLj9rZYtlFRDNMNTdfHiKLS7/N/9gDEdI0Fu+VVPaOeVRQ4u55CCx2G3J6KdHjJe6NmxfXtIzpfxXVdGQnWNKaCVgK0yH71R5gGmIBgp0EveNyB7aurvl0RiRGdbkDWwWJbUYeYSOI3Pkyv6XU3RPB1vlaKqnqWZvAtgNEdHssmJnBjivmYgCXO+AhokrEEMzoIeJfMMI7KYSD/k8OnEpKytGm56TM1ijxdmbhBOGBaH68MaJaMn4jCY1hhN8TvaeO+XwLzxeV+TMtNmuuENrXCVQac99UYPY31ttnXRZAdW8jQbgQyzCHQNBi/bwCZg7GwYFa3Y11qTMAwPLZwDABsX4MRJycTh4Pp6kxwzIoB1BMMQiaEsBUbn/mazwAK7NMKQ9Ag4eBpAQwxRQwMEgAzNSvjDKV4P7BAgBfUEaZQs0PDBYAMZQAppYCrhKA8gBTLAe83OEFAEhBAWWWKeQACF2DBCDAncosU2ke4CoBSIkOU5TIXMdSFoP53SnWBp8A8m9ZSjcD541PAfjzTTOWSw0hOw2eFDwLGfqG15O+47Pfu12VPbeSJjYwqNTcN3zRkzsY/wnil8K9v97zp/MQnBVd/61ZLE2GLhG7IgRYAODcQNeB1KSsPUT6rqYdQYEBEsJWUNCsNTcXhAHAuyXtAAB34UOtG1OTMlcR0ToAyybBaeV/YPBWyX3bfPXZR6/+o3Zp11Gngd3/OFNo9xUJ4WVKqgI1JOhnhvVA5sPM/KTX809vALXXzEaWlvvnszWxmC4t874LIC0++jofAfCvUobf8G154X+HejZnRdfNmsXyNIAio0TOjO3ahZ5vb98+v3dIAQCAq7ojH2zbRkR/buDExP9J5u/76u3D7utfufZkeqI1+WtMYjmBlpmxk2mEBwgw+H0QvwsE/91bl9k63KWl5f75sCb9A4C1RgmaGT0M/lZTvb1xiCHhtRQUNGvZebevZyGeNjQeM3/E4Je7B469/va220acm3C6/bkaJS5jiMVgXkSXTjZNMaCOISYcJmC/ZP6tkKEP/B8f3P+nUDYcJZW9BSToUQIeMHRtA7NvQFzcsHtzpn+YOYGRjSwo+Z8pClujRlMsmLdIDLzi82S1RXKP09kk5LS/WmAV2g0QlMckFoCRByALRJnEyAJhegT/fOCzmNzJRH4wHwfQBuY2yGDbaT5/uLkhdyCyOh2aptnnPAzCo4bvA2A+yZDf8tan7RllUmh0XJUBFzRsItBcg4crJ86caM978818Xc7Vczr/mIhUJIUuWi02IT73FpK1flgv9J3r7w+N9wzAIe3mDjR8lswamX8ECXgxLDp/6Nucd2b0AUGEXDqSNXc9gZ6MqCfpgixvrHO8Fq/pf3HF6euslsTDBEo0qPX3sgz/jXdL+qHIR4Rj7UVuf65A8jMAl0ZzcyMD+2Tvr5bqcX6gmbjcgX8kor+Psqc8wBx+oqk+/c2xTwmMk1XV3V+wslYLwoPRGMaEEV420mnh8ULhQ60p9qSs30fj45sMHGPJz7a3fegZLQnVXQCX5w66/4LI8hQRvqqjond66+xOTBJKqgI1QtDPdWz5o8z8Y3nmhMfnWxicSFG69VxXRcciaNYnAHpwQqGBuY+DA1/0vpb18WQRQEFBs5Z9/aJ9E/8IBx+ElD9u1doa921eEtKjbrq7bld1Rz5gfYwg1o5nXM6Qj3vrHM9hkuF0d9whYPufse8bYGbQXpbhF5o8z//HULOKMSWAK2NfSmLWaiGwPtIxMDN/IANvLYv3xG/4zhF4ikA/ivDyswDvCAfDL/oa0g9Gq04GzEHXkrP6sbs0iHKAHhzBK5wN84Vbh3phMllYXNNiuZ5v+K/hdggzsyTC+8z8Wp/079yz5aZz0a6ToW/aVpR9lDzDNq8YpK0B8d0A2T5/eCndXo/Dg0mOq6rrJiLLb0GUdEXDHwLBS8G+rY0N2YYeI2/aq9Y1a445wsmp9xGJVQwEJ1PWP3oo6NkAiHIGdpEM7fJ6ZhyBQqFQKBQKhUKhUCgUCoVCoVAoFAqFQqFQKBQKhUKhB/8PZvgzbDbOJnAAAAAASUVORK5CYII="},
     hazard: {title: "Permanent Hazard", src: "https://web-assets.waze.com/webapps/wme/v2.367-2-g5ef3c024df-20260904145909-production/font/3a07ab5904003127/hazard.svg"},
@@ -304,29 +381,44 @@ const ICON_SRC = { // TODO: Consider using localisation strings for titles
     ph_tl: {title: "Traffic Lights", src: "https://web-assets.waze.com/waze-web-icons/v19.5.0/colorful-svg/traffic-light.svg"},
 }
 // <i class="fa fa-ban"    style="color:#800000; font-size: ${ICON_HEIGHT};"></i>
-const I_UNLOCK = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.unlock}" class="${ACTIONS.unlock}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.unlock}"><i class="fa fa-unlock" style="color:#008000; font-size: ${ICON_HEIGHT};"></i></button>`;
-const I_RELOCK = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.lock}" class="${ACTIONS.lock}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.lock}"><i class="fa fa-lock" style="color:#FF0000; font-size: ${ICON_HEIGHT};"></i></button>`;
-const I_OPEN = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.open}" class="${ACTIONS.open}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.open}"><i class="fa fa-road" style="color:#008000; font-size: ${ICON_HEIGHT};"></i></button>`;
-const I_CLOSURE = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.closure}" class="${ACTIONS.closure}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.closure}"><span class="fa fa-stack"><i class="fa fa-road fa-stack-2x" style="color:#708090; font-size: ${ICON_HEIGHT};"></i><i class="fa fa-ban fa-stack-2x" style="color: #800000; font-size: ${ICON_HEIGHT};"></i></span></button>`;
-const I_PH = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.hazard}" class="${ACTIONS.hazard}" style="border:none; background-color: transparent; padding-inline: 6px; padding-block: 1px;" title="Ask for ${ACTIONS.hazard}"><i class="fa fa-exclamation-triangle" style="color: #F8A002; font-size: ${ICON_HEIGHT};"></i></button>`;
-const I_SAT_VIEW = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.sat_images}" class="${ACTIONS.sat_images}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.sat_images}"><i class="fa fas fa-satellite" style="color:#105AFC; font-size: ${ICON_HEIGHT};"></i></button>`;
-const I_CITY_SEEDING = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.city_seeding}" class="${ACTIONS.city_seeding}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.city_seeding}"><i class="fa fas fa-seedling" style="color:#8F4204; font-size: ${ICON_HEIGHT};"></i></button>`;
-const I_SHIELDS = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.shields}" class="${ACTIONS.shields}" style="border:none; background-color: transparent;" title="Ask for ${ACTIONS.shields}"><i class="fa fas fa-shield-alt" style="color:#04BB07; font-size: ${ICON_HEIGHT};"></i></button>`;
-
+const ACTION_ICONS = {
+    [ACTIONS.unlock]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.unlock}" class="${ACTIONS.unlock}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.unlock}"><i class="fa fa-unlock" style="color:#008000; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.lock]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.lock}" class="${ACTIONS.lock}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.lock}"><i class="fa fa-lock" style="color:#FF0000; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.open]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.open}" class="${ACTIONS.open}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.open}"><i class="fa fa-road" style="color:#008000; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.closure]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.closure}" class="${ACTIONS.closure}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.closure}"><span class="fa fa-stack"><i class="fa fa-road fa-stack-2x" style="color:#708090; font-size: ${ICON_HEIGHT};"></i><i class="fa fa-ban fa-stack-2x" style="color: #800000; font-size: ${ICON_HEIGHT};"></i></span></button>`,
+    [ACTIONS.hazard]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.hazard}" class="${ACTIONS.hazard}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.hazard}"><i class="fa fa-exclamation-triangle" style="color: #F8A002; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.sat_images]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.sat_images}" class="${ACTIONS.sat_images}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.sat_images}"><i class="fa fas fa-satellite" style="color:#105AFC; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.city_seeding]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.city_seeding}" class="${ACTIONS.city_seeding}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.city_seeding}"><i class="fa fas fa-seedling" style="color:#8F4204; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.shields]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.shields}" class="${ACTIONS.shields}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.shields}"><i class="fa fas fa-shield-alt" style="color:#04BB07; font-size: ${ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.mur_solved]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.mur_solved}" class="${ACTIONS.mur_solved}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for marking ${ACTIONS.mur_solved}"><i class="fa fas fa-user-check" style="color:#008000; font-size: ${ISSUE_PANEL_ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.mur_rejected]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.mur_rejected}" class="${ACTIONS.mur_rejected}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for marking ${ACTIONS.mur_rejected}"><i class="fa fas fa-user-minus" style="color:#C30000; font-size: ${ISSUE_PANEL_ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.es_accept]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.es_accept}" class="${ACTIONS.es_accept}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.es_accept}"><i class="fa fas fa-check-double" style="color:#008000; font-size: ${ISSUE_PANEL_ICON_HEIGHT};"></i></button>`,
+    [ACTIONS.es_reject]: `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.es_reject}" class="${ACTIONS.es_reject}" style="border:none; background-color: transparent; display: flex; align-items: center;" title="Ask for ${ACTIONS.es_reject}"><i class="fa fas fa-xmarks-lines" style="color:#C30000; font-size: ${ISSUE_PANEL_ICON_HEIGHT};"></i></button>`,
+}
 const I_SETTINGS= `<img id="${KEYS_IDS.WMESTDIconPrefix}-${KEYS_IDS.WMESTDSettings}" title="${SCRIPT_NAME} (${SCRIPT_VERSION}) ${ACTIONS.settings}" alt="${SCRIPT_NAME} ${ACTIONS.settings} icon" style="height: 2em;" src="${ICON_SRC.discord.src}" />`;
 // const I_VALIDATION = `<button id="${KEYS_IDS.WMESTDIconPrefix}-${ACTIONS.validation}" class="${ACTIONS.validation}" style="border:none; background-color: transparent;"     title="Ask for ${ACTIONS.validation}"        ><i class="fa fa-check"  style="color:#000000; font-size: ${ICON_HEIGHT};"></i></button>`;
 
 let DEBUG = localStorage.getItem(KEYS_IDS.WMESTDDebug) === "true";
 let autoZoom = localStorage.getItem(KEYS_IDS.WMESTDAutoZoom) === "true";
+let autoSelectServer = localStorage.getItem(KEYS_IDS.WMESTDAutoSelectServer) === "true";
 
+/** @type {import('wme-sdk-typings').WmeSDK} */
 let wmeSdk = null;
 let editPanelObserver = null;
+let issuePanelObserver = null;
+/** @type {{id: (string|number), type: import('wme-sdk-typings').IssueTrackerType, summary: string, lockRanks: Number[]} | null} The Issue Tracker item whose panel was opened last. */
+let activeIssue = null;
 // 0-indexed rank of the user, -1 if not logged in (UserRank from WME is only 1-6)
 let userRank = -1;
 // Default username, if not logged in
 let userName = "Unknown";
 // By default, navigate to one's own account
 let userProfileUrl = "https://www.waze.com/account/";
+/**
+ * All the Polygons where a user can make edits (driven or managed)
+ * @type {import('wme-sdk-typings').UserEditableArea[]}
+ */
+let userEditableAreas = [];
 let actionsLoaded = false;
 let neededParams = {
     WMESTDCountry: "",
@@ -335,8 +427,9 @@ let neededParams = {
 };
 
 let translationsInfo = []
-let wmeGETparams = new URLSearchParams(document.location.search.substring(1));
-let wmeStdTo = wmeGETparams.get('wmestdto')
+
+const wmeGETparams = new URLSearchParams(document.location.search.substring(1));
+const wmeStdTo = wmeGETparams.get('wmestdto')
 
 // Whether a request for currently selected objects has been sent to Discord; This gets reset when the selection changes (via mutation observer)
 let requestSent= false;
@@ -443,13 +536,14 @@ function makeHTTPRequest(type, url) {
 }
 
 //Auto Lock Change
-function autoLockClick (){
-    if(document.getElementById('lockRank-4') === null) {
+function autoLockClick() {
+    if (document.getElementById('lockRank-4') === null) {
         setTimeout(autoLockClick, 800);
         LOG.debug("Tab is still loading so we'll wait before auto-clicking the lock level");
-    } else {
-        let levelTo = String(wmeStdTo-1); // FIXME: Should cast str to num first
-        let wmeLockLvl='#lockRank-' + levelTo;
+    }
+    else {
+        let levelTo = String(wmeStdTo - 1); // FIXME: Should cast str to num first
+        let wmeLockLvl = '#lockRank-' + levelTo;
         LOG.info(`Trigger click on ${wmeLockLvl}`);
         //        document.getElementById("edit-buttons").style.display = "flex";
         //        document.querySelector("#segment-edit-general > form > div.lock-edit").style.display = "flex"
@@ -567,37 +661,8 @@ async function localisation () {
     LOG.info("Localisations loaded correctly");
 }
 
-// Setup action locales
-function setupActionLocales() {
-    ACTION_LOCALES[ACTIONS.closure] = translationsInfo[31]; // Closure
-    ACTION_LOCALES[ACTIONS.open] = translationsInfo[32]; // Open
-    ACTION_LOCALES[ACTIONS.lock] = translationsInfo[33]; // Lock
-    ACTION_LOCALES[ACTIONS.unlock] = translationsInfo[34]; // Unlock
-    ACTION_LOCALES[ACTIONS.validation] = translationsInfo[35]; // Validation
-    ACTION_LOCALES[ACTIONS.hazard] = translationsInfo[43]; // Permanent Hazard
-    ACTION_LOCALES[ACTIONS.sat_images] = translationsInfo[76]; // New Satellite Imagery
-    ACTION_LOCALES[ACTIONS.city_seeding] = translationsInfo[77]; // New City Seeding
-    ACTION_LOCALES[ACTIONS.shields] = translationsInfo[101]; // New Shields
-
-    LOG.info("Action locales set up");
-}
-
-function setupSatImagesLocales() {
-    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_a] = translationsInfo[83]; // Out of date
-    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_b] = translationsInfo[84]; // Low quality/resolution
-    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_c] = translationsInfo[85]; // Significant development
-    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_d] = translationsInfo[86]; // Damaged/Cloudy
-
-    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_1y] = translationsInfo[88];
-    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_6m] = translationsInfo[89];
-    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_1m] = translationsInfo[90];
-    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_1w] = translationsInfo[91];
-
-    LOG.info("Satellite imagery locales set up");
-}
-
 // Injects custom CSS into the page for styling the closure icon
-function injectCss() {
+async function injectCss() {
     const css = [
         // Override some of the default WME styles
         '.w-icon.w-icon-closure:after { content: "";position: inherit;width: 3px;height: 100%;top: 0px;background: red;left: 50%;transform: translate(-10%, 0) rotate(45deg); }',
@@ -635,52 +700,287 @@ function injectCss() {
             vertical-align: top;
         }`,
     ].join(' ');
-    $(`<link id="wmestd-fa-all" rel="stylesheet" href="https://wazetoolsau.com/assets/css/fa-all.css" integrity="sha384-7rgjkhkxJ95zOzIjk97UrBOe14KgYpH9+zQm5BdgzjQELBU6kHf4WwoQzHfTx5sw%" crossorigin="anonymous">`).appendTo('head');
+    $(`<link id="wmestd-fa-all" rel="stylesheet" href="https://wazetoolsau.com/assets/css/fa-all.min.css" integrity="sha384-qrALq7+6jBOZIQsNnT6xGkMDru64qD6uTlDra39xrt2SoXl4pO3FX6Roz/RpR/BS" crossorigin="anonymous">`).appendTo('head');
     $(`<style id="wmestd-styles">${css}</style>`).appendTo('head');
     LOG.info("Custom CSS injected");
 }
 
-// Show update notes if the script has been updated
-async function showUpdateNotes() {
-    ///////////////////////////////////////
-    //         Check if updated          //
-    ///////////////////////////////////////
-    let installedVersion = LS.get(KEYS_IDS.WMESTDVersion) || localStorage.getItem(KEYS_IDS.WMESTDVersion);
-    if (installedVersion) {
-        if (installedVersion === SCRIPT_VERSION) {
-            LOG.info("Script is up to date");
+// Setup action locales
+async function setupActionLocales() {
+    ACTION_LOCALES[ACTIONS.closure] = translationsInfo[31]; // Closure
+    ACTION_LOCALES[ACTIONS.open] = translationsInfo[32]; // Open
+    ACTION_LOCALES[ACTIONS.lock] = translationsInfo[33]; // Lock
+    ACTION_LOCALES[ACTIONS.unlock] = translationsInfo[34]; // Unlock
+    ACTION_LOCALES[ACTIONS.validation] = translationsInfo[35]; // Validation
+    ACTION_LOCALES[ACTIONS.hazard] = translationsInfo[43]; // Permanent Hazard
+    ACTION_LOCALES[ACTIONS.sat_images] = translationsInfo[76]; // New Satellite Imagery
+    ACTION_LOCALES[ACTIONS.city_seeding] = translationsInfo[77]; // New City Seeding
+    ACTION_LOCALES[ACTIONS.shields] = translationsInfo[101]; // New Shields
+    ACTION_LOCALES[ACTIONS.mur_solved] = translationsInfo[102]; // Close UR as Solved
+    ACTION_LOCALES[ACTIONS.mur_rejected] = translationsInfo[103]; // Close UR as Not Identified
+    ACTION_LOCALES[ACTIONS.es_accept] = translationsInfo[104]; // Close ES as Accepted
+    ACTION_LOCALES[ACTIONS.es_reject] = translationsInfo[105]; // Close ES as Rejected
+
+    LOG.info("Action locales set up");
+}
+
+// Setup issue type and subtype locales
+async function setupIssueTypeLocales(){
+    ISSUE_TYPE_LOCALES[ISSUE_TYPES.map_update_request] = translationsInfo[106]; // Map Update Request
+    ISSUE_TYPE_LOCALES[ISSUE_TYPES.edit_suggestion] = translationsInfo[107]; // Edit Suggestion
+    ISSUE_TYPE_LOCALES[ISSUE_TYPES.map_problem] = translationsInfo[108]; // Map Problem
+
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].blocked_road] = translationsInfo[109];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].incorrect_address] = translationsInfo[110];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].incorrect_general_error] = translationsInfo[111];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].incorrect_junction] = translationsInfo[112];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].incorrect_missing_roundabout] = translationsInfo[113];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].incorrect_route] = translationsInfo[114];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].incorrect_turn] = translationsInfo[115];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].missing_bridge_overpass] = translationsInfo[116];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].missing_exit] = translationsInfo[117];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].missing_road] = translationsInfo[118];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].turn_not_allowed] = translationsInfo[119];
+    ISSUE_SUBTYPE_LOCALES[ISSUE_TYPES.map_update_request][ISSUE_SUBTYPES[ISSUE_TYPES.map_update_request].wrong_driving_directions] = translationsInfo[120];
+
+    LOG.info("Issue type and subtype locales set up");
+}
+
+// Setup satellite imagery locales
+async function setupSatImagesLocales() {
+    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_a] = translationsInfo[83]; // Out of date
+    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_b] = translationsInfo[84]; // Low quality/resolution
+    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_c] = translationsInfo[85]; // Significant development
+    SAT_IMAGES_REASONS_LOCALES[SAT_IMAGES_REASONS.reason_d] = translationsInfo[86]; // Damaged/Cloudy
+
+    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_1y] = translationsInfo[88];
+    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_6m] = translationsInfo[89];
+    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_1m] = translationsInfo[90];
+    SAT_IMAGES_FRESHNESS_LOCALES[SAT_IMAGES_FRESHNESS.t_1w] = translationsInfo[91];
+
+    LOG.info("Satellite imagery locales set up");
+}
+
+// Create Settings Tab
+async function loadSettingsTab() {
+    // Update the language in the Browser's database
+    /*function updateLanguageSelect() {
+        let $languageSelect = $(`#${KEYS_IDS.WMESTDLanguage}`);
+        $(`#${KEYS_IDS.WMESTDLanguage} option`).each(function () {
+            $(this).remove();
+        });
+        let $languageSelectOptions = document.createElement('option');
+        $languageSelectOptions.text = "------";
+        if (!LANG_DB[LS.get(KEYS_IDS.WMESTDState)]) {
+            $languageSelectOptions.text = "Default";
         }
-        else {
-            if (!WazeWrap.Interface) {
-                setTimeout(showUpdateNotes, 1000);
-                LOG.debug("WazeWrap not ready, waiting");
-                return;
+        $languageSelect.append($languageSelectOptions);
+        if (LS.get(KEYS_IDS.WMESTDState) && !LANG_DB[LS.get(KEYS_IDS.WMESTDState)]) {
+            LS.set(KEYS_IDS.WMESTDServer, `${LS.get(KEYS_IDS.WMESTDState)}_en`);
+            neededParams.WMESTDServer = LS.get(KEYS_IDS.WMESTDServer);
+            $languageSelectOptions.selected = true;
+        }
+        let languageSelected = LANG_DB[LS.get(KEYS_IDS.WMESTDState)];
+        for (let key in languageSelected) {
+            $languageSelectOptions = document.createElement('option');
+            $languageSelectOptions.text = languageSelected[key];
+            $languageSelectOptions.value = `${LS.get(KEYS_IDS.WMESTDState)}_${key}`;
+            if (LS.get(KEYS_IDS.WMESTDServer) === `${LS.get(KEYS_IDS.WMESTDState)}_${key}`) {
+                neededParams.WMESTDServer = LS.get(KEYS_IDS.WMESTDServer);
+                $languageSelectOptions.selected = true;
             }
-
-            LS.set(KEYS_IDS.WMESTDVersion, SCRIPT_VERSION);
-            LOG.info(`Script has been updated from ${installedVersion} to ${SCRIPT_VERSION}`);
-
-            let updateNotes = []; // Update Notes
-            Object.entries(_WHATS_NEW_LIST).forEach(([version, notes]) => {
-                if (installedVersion === version) {
-                    updateNotes.push("<span style='font-weight: bold'>What's New?</span>");
-                    return;
-                }
-                if (updateNotes.length) { // Assumed first line has been added above.
-                    updateNotes.push(`${version}:<br> ${notes}`);
-                }
-            });
-            // Reverse sort the update notes from second element to last element, so the latest version is on top
-            updateNotes = [updateNotes[0], ...updateNotes.slice(1).toReversed()];
-            updateNotes.push("&nbsp;");
-            LOG.debug(`Update Notes: ${updateNotes.join("; ")}`);
-
-            WazeWrap.Interface.ShowScriptUpdate(SCRIPT_NAME, SCRIPT_VERSION, updateNotes.join("<br><br>"), "");
+            $languageSelect.append($languageSelectOptions);
         }
+    }*/
+
+    // Update the state in the Browser's database
+    function updateStateSelect() {
+        let $stateSelect = $(`#${KEYS_IDS.WMESTDState}`);
+        $(`#${KEYS_IDS.WMESTDState} option`).each(function () {
+            $(this).remove();
+        });
+
+        let $stateSelectOptions = document.createElement('option');
+        $stateSelectOptions.text = translationsInfo[18]; // No State
+        if (STATE_DB[LS.get(KEYS_IDS.WMESTDCountry)]) {
+            $stateSelectOptions.text = "------"
+            $stateSelectOptions.selected = true;
+        }
+        $stateSelectOptions.id = `${LS.get(KEYS_IDS.WMESTDCountry)}_ns`; // By default, assume No State available in database
+        $stateSelect.append($stateSelectOptions)
+
+        let statesInSelectedCountry = STATE_DB[LS.get(KEYS_IDS.WMESTDCountry)];
+        for (let stateKey in statesInSelectedCountry) {
+            let stateCode = `${LS.get(KEYS_IDS.WMESTDCountry)}_${stateKey}`;
+            $stateSelectOptions = document.createElement('option');
+            $stateSelectOptions.text = statesInSelectedCountry[stateKey];
+            $stateSelectOptions.id = stateCode;
+            $stateSelectOptions.value = stateCode;
+            if (LS.get(KEYS_IDS.WMESTDState) === stateCode) {
+                $stateSelectOptions.selected = true;
+                neededParams.WMESTDState = statesInSelectedCountry[stateKey];
+            }
+            $stateSelect.append($stateSelectOptions);
+        }
+        // updateLanguageSelect();
     }
-    else {
-        LS.set(KEYS_IDS.WMESTDVersion, SCRIPT_VERSION);
+
+    function updateServerSelect() {
+        let $serverSelect = $(`#${KEYS_IDS.WMESTDServer}`);
+        if ($serverSelect.length) {
+            $serverSelect.find('option').each(function () {
+                $(this).remove();
+            });
+        }
+        $serverSelect.append(` ${!LS.get(KEYS_IDS.WMESTDServer) ? '<option>------</option>' : `<option id="${LS.get(KEYS_IDS.WMESTDServer)}" value="${LS.get(KEYS_IDS.WMESTDServer)}" selected aria-selected="true">${LS.get(KEYS_IDS.WMESTDServer)}</option>`} `);
     }
+
+    function updateServerConfig() {
+        // If previously selected state doesn't have a language, set the server to the default language for that state.
+        if (!LANG_DB[LS.get(KEYS_IDS.WMESTDState)]) {
+            LS.set(KEYS_IDS.WMESTDServer, `${LS.get(KEYS_IDS.WMESTDState)}_en`);
+            neededParams.WMESTDServer = LS.get(KEYS_IDS.WMESTDServer);
+        }
+        LOG.debug(`Server config updated: ${neededParams.WMESTDCountry}, ${neededParams.WMESTDState}, ${neededParams.WMESTDServer}`);
+    }
+
+    function onCountryChanged() {
+        const country_code = this.value;
+        const country_name = this.options[this.selectedIndex].text;
+        LOG.debug(`Country changed to ${country_code}: ${country_name}`);
+        neededParams.WMESTDCountry = country_name;
+        LS.set(KEYS_IDS.WMESTDCountry, country_code);
+        LS.remove(KEYS_IDS.WMESTDState);
+        LS.remove(KEYS_IDS.WMESTDServer);
+        // LS.remove(KEYS_IDS.WMESTDLanguage); // Not in use
+        // LS.remove(KEYS_IDS.WMESTDChannel); // FIXME: This is key is never used anywhere. Why was it even added?
+        if (!STATE_DB[country_code]) { // If the country has no states, set the state to "No State"
+            LS.set(KEYS_IDS.WMESTDState, `${country_code}_ns`);
+            neededParams.WMESTDState = LS.get(KEYS_IDS.WMESTDState);
+        }
+        updateStateSelect();
+    }
+
+    function onStateChanged() {
+        const state_code = this.value;
+        const state_name = this.options[this.selectedIndex].text;
+        LOG.debug(`State changed to ${state_code}: ${state_name}`);
+        neededParams.WMESTDState = state_name;
+        LS.set(KEYS_IDS.WMESTDState, state_code);
+        // LS.remove(KEYS_IDS.WMESTDLanguage); // Not in use
+        // LS.remove(KEYS_IDS.WMESTDChannel); // FIXME: This is key is never used anywhere. Why was it even added?
+        // updateLanguageSelect();
+        updateServerConfig();
+        updateServerSelect();
+    }
+
+    /*function onLanguageChanged(event) {
+        let selectEl = event.currentTarget;
+        LOG.debug(`Language changed to ${selectEl.value}`);
+        LS.set(KEYS_IDS.WMESTDServer, selectEl.value);
+        neededParams.WMESTDServer = selectEl.value;
+    }*/
+
+    return wmeSdk.Sidebar.registerScriptTab().then(({tabLabel, tabPane}) => {
+        /* eslint-disable indent */
+        // noinspection CssUnresolvedCustomProperty
+        const settingsHtml = `
+<div id="${SCRIPT_ID}-settings" style="padding: 0 1rem;">
+    <h6>
+        <a href="https://wazetoolsau.com/wme-scripts/send-to-discord/" target="_blank" style="margin: calc(var(--space-always-xs, 8px) * -1) calc(var(--space-always-xxs, 4px) * -1)">
+            <wz-button color="secondary" size="md" title="Visit ${SCRIPT_NAME} Homepage">${SCRIPT_NAME}</wz-button>
+        </a>
+    </h6>
+    <span id="${KEYS_IDS.WMESTDVersion}-current">Current Version: <b>${SCRIPT_VERSION}</b></span><br>
+    <span id="${KEYS_IDS.WMESTDVersion}-new"></span>
+
+    <div style="margin-top: 1rem;">
+        <label style="width: stretch">
+        ${translationsInfo[19]} <!-- Country -->
+        <select id="${KEYS_IDS.WMESTDCountry}" class="form-control" style="margin: 8px 0;">
+            ${!LS.get(KEYS_IDS.WMESTDCountry) ? '<option>------</option>' : ''}
+            ${Object.keys(COUNTRY_DB).map(key => { // Create select-options for Country list
+                const selected = (LS.get(KEYS_IDS.WMESTDCountry) === key) ? 'selected' : '';
+                if (selected) neededParams.WMESTDCountry = COUNTRY_DB[key];
+                return `<option id="${key}" value="${key}" ${selected} >${COUNTRY_DB[key]}</option>`;
+            }).join('')}
+        </select>
+        </label>
+    </div>
+    <div style="margin-top: 1rem;">
+        <label style="width: stretch">
+        ${translationsInfo[20]} <!-- State -->
+        <select id="${KEYS_IDS.WMESTDState}" class="form-control" style="margin: 8px 0;">
+            <option>------</option>
+        </select>
+        </label>
+    </div>
+    <div style="margin-top: 1rem;">
+        <label style="display: flex; justify-content: flex-start; align-items: center; gap: 8px;" for="${KEYS_IDS.WMESTDDebug}">
+            <input id="${KEYS_IDS.WMESTDDebug}" type="checkbox" ${DEBUG ? "checked" : ""} style="margin: 0;" />
+            ${translationsInfo[45]}
+        </label>
+        <label style="display: flex; justify-content: flex-start; align-items: center; gap: 8px;" for="${KEYS_IDS.WMESTDAutoZoom}">
+            <input id="${KEYS_IDS.WMESTDAutoZoom}" type="checkbox" ${autoZoom ? "checked" : ""} style="margin: 0;" />
+            ${translationsInfo[92]}
+        </label>
+        <label style="display: flex; justify-content: flex-start; align-items: center; gap: 8px;" for="${KEYS_IDS.WMESTDAutoSelectServer}">
+            <input id="${KEYS_IDS.WMESTDAutoSelectServer}" type="checkbox" ${autoSelectServer ? "checked" : ""} style="margin: 0;" />
+            ${translationsInfo[121]}
+        </label>
+    </div>
+    <div id="${KEYS_IDS.WMESTDChannel}" style="margin-top: 1rem; display: ${DEBUG ? 'block': 'none'};">
+        <label style="width: stretch">
+            ${translationsInfo[21]} <!-- Channel -->
+            <select id="${KEYS_IDS.WMESTDServer}" class="form-control" style="margin: 8px 0;" aria-readonly="true" disabled>
+                ${!LS.get(KEYS_IDS.WMESTDServer) ? '<option>------</option>' : `<option id="${LS.get(KEYS_IDS.WMESTDServer)}" value="${LS.get(KEYS_IDS.WMESTDServer)}" selected aria-selected="true">${LS.get(KEYS_IDS.WMESTDServer)}</option>`}
+            </select>
+        </label>
+    </div>
+</div>
+`;
+        /* eslint-enable indent */
+
+        // Add all elements to the tab
+        tabLabel.innerHTML = TRUSTED_TYPE_POLICY.createHTML(I_SETTINGS);
+        tabLabel.dataset.scriptName = SCRIPT_NAME;
+        tabLabel.dataset.scriptVersion = SCRIPT_VERSION;
+        tabLabel.dataset.iconUrl = ICON_SRC.discord.src;
+        tabLabel.dataset.userscriptUrl = SCRIPT_URL;
+        tabPane.innerHTML = TRUSTED_TYPE_POLICY.createHTML(settingsHtml);
+
+        // If previously selected country doesn't have states, set the state to "No State".
+        if (!STATE_DB[LS.get(KEYS_IDS.WMESTDCountry)]) {
+            LS.set(KEYS_IDS.WMESTDState, `${LS.get(KEYS_IDS.WMESTDCountry)}_ns`);
+            neededParams.WMESTDState = LS.get(KEYS_IDS.WMESTDState);
+        }
+
+        updateStateSelect();
+        updateServerConfig();
+
+        // Wire up listeners
+        document.getElementById(KEYS_IDS.WMESTDCountry).addEventListener('change', onCountryChanged, false);
+        document.getElementById(KEYS_IDS.WMESTDState).addEventListener('change', onStateChanged, false);
+        document.getElementById(KEYS_IDS.WMESTDDebug).addEventListener('change', (event) => {
+            DEBUG = event.target.checked;
+            LS.set(KEYS_IDS.WMESTDDebug, DEBUG);
+            $(`#${KEYS_IDS.WMESTDChannel}`).css('display', DEBUG ? 'block' : 'none');
+            LOG.warn(`DEBUG mode is now ${DEBUG ? 'enabled' : 'disabled'}`);
+        }, false);
+        document.getElementById(KEYS_IDS.WMESTDAutoZoom).addEventListener('change', (event) => {
+            autoZoom = event.target.checked;
+            LS.set(KEYS_IDS.WMESTDAutoZoom, autoZoom);
+            LOG.warn(`Auto Zoom is now ${autoZoom ? 'enabled' : 'disabled'}`);
+        }, false);
+        document.getElementById(KEYS_IDS.WMESTDAutoSelectServer).addEventListener('change', (event) => {
+            autoSelectServer = event.target.checked;
+            LS.set(KEYS_IDS.WMESTDAutoSelectServer, autoSelectServer);
+            LOG.warn(`Auto Select Server is now ${autoSelectServer ? 'enabled' : 'disabled'}`);
+        }, false);
+        // document.getElementById(KEYS_IDS.WMESTDLanguage).addEventListener('change', onLanguageChanged, false);
+
+        LOG.info("Settings tab loaded in Sidebar");
+    });
 }
 
 // Set up a monitor to check for script updates using WazeWrap.Alerts.ScriptUpdateMonitor
@@ -770,223 +1070,218 @@ async function setupScriptUpdateMonitor() {
     }
 }
 
-// Create Settings Tab
-async function loadSettingsTab() {
-    // Update the language in the Browser's database
-    /*function updateLanguageSelect() {
-        let $languageSelect = $(`#${KEYS_IDS.WMESTDLanguage}`);
-        $(`#${KEYS_IDS.WMESTDLanguage} option`).each(function () {
-            $(this).remove();
-        });
-        let $languageSelectOptions = document.createElement('option');
-        $languageSelectOptions.text = "------";
-        if (!LANG_DB[LS.get(KEYS_IDS.WMESTDState)]) {
-            $languageSelectOptions.text = "Default";
+// Show update notes if the script has been updated
+async function showUpdateNotes() {
+    ///////////////////////////////////////
+    //         Check if updated          //
+    ///////////////////////////////////////
+    let installedVersion = LS.get(KEYS_IDS.WMESTDVersion) || localStorage.getItem(KEYS_IDS.WMESTDVersion);
+    if (installedVersion) {
+        if (installedVersion === SCRIPT_VERSION) {
+            LOG.info("Script is up to date");
         }
-        $languageSelect.append($languageSelectOptions);
-        if (LS.get(KEYS_IDS.WMESTDState) && !LANG_DB[LS.get(KEYS_IDS.WMESTDState)]) {
-            LS.set(KEYS_IDS.WMESTDServer, `${LS.get(KEYS_IDS.WMESTDState)}_en`);
-            neededParams.WMESTDServer = LS.get(KEYS_IDS.WMESTDServer);
-            $languageSelectOptions.selected = true;
-        }
-        let languageSelected = LANG_DB[LS.get(KEYS_IDS.WMESTDState)];
-        for (let key in languageSelected) {
-            $languageSelectOptions = document.createElement('option');
-            $languageSelectOptions.text = languageSelected[key];
-            $languageSelectOptions.value = `${LS.get(KEYS_IDS.WMESTDState)}_${key}`;
-            if (LS.get(KEYS_IDS.WMESTDServer) === `${LS.get(KEYS_IDS.WMESTDState)}_${key}`) {
-                neededParams.WMESTDServer = LS.get(KEYS_IDS.WMESTDServer);
-                $languageSelectOptions.selected = true;
+        else {
+            if (!WazeWrap.Interface) {
+                setTimeout(showUpdateNotes, 1000);
+                LOG.debug("WazeWrap not ready, waiting");
+                return;
             }
-            $languageSelect.append($languageSelectOptions);
-        }
-    }*/
 
-    // Update the state in the Browser's database
-    function updateStateSelect() {
-        let $stateSelect = $(`#${KEYS_IDS.WMESTDState}`);
-        $(`#${KEYS_IDS.WMESTDState} option`).each(function () {
-            $(this).remove();
-        });
-        let $stateSelectOptions = document.createElement('option');
-        $stateSelectOptions.text = translationsInfo[18]; // No State
-        if (STATE_DB[LS.get(KEYS_IDS.WMESTDCountry)]) {
-            $stateSelectOptions.text = "------"
-            $stateSelectOptions.selected = true;
+            LS.set(KEYS_IDS.WMESTDVersion, SCRIPT_VERSION);
+            LOG.info(`Script has been updated from ${installedVersion} to ${SCRIPT_VERSION}`);
+
+            let updateNotes = []; // Update Notes
+            Object.entries(_WHATS_NEW_LIST).forEach(([version, notes]) => {
+                if (installedVersion === version) {
+                    updateNotes.push("<span style='font-weight: bold'>What's New?</span>");
+                    return;
+                }
+                if (updateNotes.length) { // Assumed first line has been added above.
+                    updateNotes.push(`${version}:<br> ${notes}`);
+                }
+            });
+            // Reverse sort the update notes from second element to last element, so the latest version is on top
+            updateNotes = [updateNotes[0], ...updateNotes.slice(1).toReversed()];
+            updateNotes.push("&nbsp;");
+            LOG.debug(`Update Notes: ${updateNotes.join("; ")}`);
+
+            WazeWrap.Interface.ShowScriptUpdate(SCRIPT_NAME, SCRIPT_VERSION, updateNotes.join("<br><br>"), "");
         }
-        $stateSelectOptions.id = `${LS.get(KEYS_IDS.WMESTDCountry)}_ns`;
-        $stateSelect.append($stateSelectOptions)
-        let statesInSelectedCountry = STATE_DB[LS.get(KEYS_IDS.WMESTDCountry)];
-        for (let stateKey in statesInSelectedCountry) {
-            let stateCode = `${LS.get(KEYS_IDS.WMESTDCountry)}_${stateKey}`;
-            $stateSelectOptions = document.createElement('option');
-            $stateSelectOptions.text = statesInSelectedCountry[stateKey];
-            $stateSelectOptions.id = stateCode;
-            $stateSelectOptions.value = stateCode;
-            if (LS.get(KEYS_IDS.WMESTDState) === stateCode) {
-                $stateSelectOptions.selected = true;
-                neededParams.WMESTDState = statesInSelectedCountry[stateKey];
-            }
-            $stateSelect.append($stateSelectOptions);
-        }
-        // updateLanguageSelect();
+    }
+    else {
+        LS.set(KEYS_IDS.WMESTDVersion, SCRIPT_VERSION);
+    }
+}
+
+// Set up a location overlay to display the current location on the map for debugging only
+async function setupLocationOverlay() {
+    const container = document.querySelector(".overlay-container");
+    if (!container) {
+        LOG.warn("Location overlay: WME overlay container not found.");
+        return;
     }
 
-    function updateServerSelect() {
-        let $serverSelect = $(`#${KEYS_IDS.WMESTDServer}`);
-        if ($serverSelect.length) {
-            $serverSelect.find('option').each(function () {
-                $(this).remove();
+    if (document.getElementById("wmestd-location-overlay")) return;
+
+    const overlay = document.createElement("div");
+    overlay.id = "wmestd-location-overlay";
+    Object.assign(overlay.style, {
+        position: "absolute",
+        top: "1rem",
+        left: "50%",
+        transform: "translate(-50%, 0)",
+        zIndex: "10",
+        padding: "6px 10px",
+        borderRadius: "4px",
+        background: "var(--background_default, #fff)",
+        color: "var(--content_p1, #000)",
+        pointerEvents: "none",
+    });
+
+    container.appendChild(overlay);
+
+    function updateLocationOverlay() {
+        const currentZoomLevel = wmeSdk.Map.getZoomLevel();
+        const {cityName, stateName, countryName} = getLocationNames();
+        const location = [cityName, stateName, countryName].join(" / ");
+        const suffix = currentZoomLevel < 12 ? " (stale data)" : "";
+        overlay.textContent = `${SCRIPT_SHORTNAME} Top Location: ${location || "Unavailable"}${suffix}`;
+        overlay.hidden = !DEBUG;
+    }
+
+    updateLocationOverlay();
+    wmeSdk.Events.on({eventName: "wme-map-move-end", eventHandler: updateLocationOverlay});
+    wmeSdk.Events.on({eventName: "wme-map-data-loaded", eventHandler: updateLocationOverlay});
+}
+
+// Wait for the map data to finish loading before proceeding with any operations that depend on the map being fully loaded
+async function waitForMapDataLoaded() {
+    return new Promise((resolve) => {
+        if (wmeSdk.State.isMapLoading()) {
+            LOG.debug(`\tMap is loading... Wait for it to finish.`);
+            const handlerCleanup = wmeSdk.Events.on({
+                eventName: "wme-map-data-loaded",
+                eventHandler: () => {
+                    if (wmeSdk.State.isMapLoading()) {
+                        LOG.debug(`\t...still loading!`);
+                    }
+                    else {
+                        LOG.debug(`\tMap has finished loading!!!`);
+                        handlerCleanup();
+                        LOG.debug(`\tHandler disconnected.`);
+                        resolve();
+                    }
+                }
             });
         }
-        $serverSelect.append(` ${!LS.get(KEYS_IDS.WMESTDServer) ? '<option>------</option>' : `<option id="${LS.get(KEYS_IDS.WMESTDServer)}" value="${LS.get(KEYS_IDS.WMESTDServer)}" selected aria-selected="true">${LS.get(KEYS_IDS.WMESTDServer)}</option>`} `);
-    }
-
-    function updateServerConfig() {
-        // If previously selected state doesn't have a language, set the server to the default language for that state.
-        if (!LANG_DB[LS.get(KEYS_IDS.WMESTDState)]) {
-            LS.set(KEYS_IDS.WMESTDServer, `${LS.get(KEYS_IDS.WMESTDState)}_en`);
-            neededParams.WMESTDServer = LS.get(KEYS_IDS.WMESTDServer);
+        else {
+            LOG.debug(`\tMap is already loaded.`);
+            resolve();
         }
-        LOG.debug(`Server config updated: ${neededParams.WMESTDCountry}, ${neededParams.WMESTDState}, ${neededParams.WMESTDServer}`);
-    }
-
-    function onCountryChanged() {
-        const country_code = this.value;
-        const country_name = this.options[this.selectedIndex].text;
-        LOG.debug(`Country changed to ${country_code}: ${country_name}`);
-        neededParams.WMESTDCountry = country_name;
-        LS.set(KEYS_IDS.WMESTDCountry, country_code);
-        LS.remove(KEYS_IDS.WMESTDState);
-        LS.remove(KEYS_IDS.WMESTDServer);
-        // LS.remove(KEYS_IDS.WMESTDLanguage); // Not in use
-        // LS.remove(KEYS_IDS.WMESTDChannel); // FIXME: This is key is never used anywhere. Why was it even added?
-        if (!STATE_DB[country_code]) { // If the country has no states, set the state to "No State"
-            LS.set(KEYS_IDS.WMESTDState, `${country_code}_ns`);
-            neededParams.WMESTDState = LS.get(KEYS_IDS.WMESTDState);
-        }
-        updateStateSelect();
-    }
-
-    function onStateChanged() {
-        const state_code = this.value;
-        const state_name = this.options[this.selectedIndex].text;
-        LOG.debug(`State changed to ${state_code}: ${state_name}`);
-        neededParams.WMESTDState = state_name;
-        LS.set(KEYS_IDS.WMESTDState, state_code);
-        // LS.remove(KEYS_IDS.WMESTDLanguage); // Not in use
-        // LS.remove(KEYS_IDS.WMESTDChannel); // FIXME: This is key is never used anywhere. Why was it even added?
-        // updateLanguageSelect();
-        updateServerConfig();
-        updateServerSelect();
-    }
-
-    /*function onLanguageChanged(event) {
-        let selectEl = event.currentTarget;
-        LOG.debug(`Language changed to ${selectEl.value}`);
-        LS.set(KEYS_IDS.WMESTDServer, selectEl.value);
-        neededParams.WMESTDServer = selectEl.value;
-    }*/
-
-    return wmeSdk.Sidebar.registerScriptTab().then(({tabLabel, tabPane}) => {
-        // noinspection CssUnresolvedCustomProperty
-        const settingsHtml = `
-<div id="${SCRIPT_ID}-settings" style="padding: 0 1rem;">
-    <h6>
-        <a href="https://wazetoolsau.com/wme-scripts/send-to-discord/" target="_blank" style="margin: calc(var(--space-always-xs, 8px) * -1) calc(var(--space-always-xxs, 4px) * -1)">
-            <wz-button color="secondary" size="md" title="Visit ${SCRIPT_NAME} Homepage">${SCRIPT_NAME}</wz-button>
-        </a>
-    </h6>
-    <span id="${KEYS_IDS.WMESTDVersion}-current">Current Version: <b>${SCRIPT_VERSION}</b></span><br>
-    <span id="${KEYS_IDS.WMESTDVersion}-new"></span>
-
-    <div style="margin-top: 1rem;">
-        <label style="width: stretch">
-        ${translationsInfo[19]} <!-- Country -->
-        <select id="${KEYS_IDS.WMESTDCountry}" class="form-control" style="margin: 8px 0;">
-            ${!LS.get(KEYS_IDS.WMESTDCountry) ? '<option>------</option>' : ''}
-    ${Object.keys(COUNTRY_LOCKS_DB).map(key => { // Create select-options for Country list
-        const selected = (LS.get(KEYS_IDS.WMESTDCountry) === key) ? 'selected' : '';
-        if (selected) neededParams.WMESTDCountry = COUNTRY_LOCKS_DB[key].name;
-        return `<option id="${key}" value="${key}" ${selected} >${COUNTRY_LOCKS_DB[key].name}</option>`;
-    }).join('')}
-        </select>
-        </label>
-    </div>
-    <div style="margin-top: 1rem;">
-        <label style="width: stretch">
-        ${translationsInfo[20]} <!-- State -->
-        <select id="${KEYS_IDS.WMESTDState}" class="form-control" style="margin: 8px 0;">
-            <option>------</option>
-        </select>
-        </label>
-    </div>
-    <div style="margin-top: 1rem;">
-        <label style="display: flex; justify-content: flex-start; align-items: center; gap: 8px;" for="${KEYS_IDS.WMESTDDebug}">
-            <input id="${KEYS_IDS.WMESTDDebug}" type="checkbox" ${DEBUG ? "checked" : ""} style="margin: 0;" />
-            ${translationsInfo[45]}
-        </label>
-        <label style="display: flex; justify-content: flex-start; align-items: center; gap: 8px;" for="${KEYS_IDS.WMESTDAutoZoom}">
-            <input id="${KEYS_IDS.WMESTDAutoZoom}" type="checkbox" ${autoZoom ? "checked" : ""} style="margin: 0;" />
-            ${translationsInfo[92]}
-        </label>
-    </div>
-    <div id="${KEYS_IDS.WMESTDChannel}" style="margin-top: 1rem; display: ${DEBUG ? 'block': 'none'};">
-        <label style="width: stretch">
-            ${translationsInfo[21]} <!-- Channel -->
-            <select id="${KEYS_IDS.WMESTDServer}" class="form-control" style="margin: 8px 0;" aria-readonly="true" disabled>
-                ${!LS.get(KEYS_IDS.WMESTDServer) ? '<option>------</option>' : `<option id="${LS.get(KEYS_IDS.WMESTDServer)}" value="${LS.get(KEYS_IDS.WMESTDServer)}" selected aria-selected="true">${LS.get(KEYS_IDS.WMESTDServer)}</option>`}
-            </select>
-        </label>
-    </div>
-</div>
-`;
-
-        // Add all elements to the tab
-        tabLabel.innerHTML = TRUSTED_TYPE_POLICY.createHTML(I_SETTINGS);
-        tabLabel.dataset.scriptName = SCRIPT_NAME;
-        tabLabel.dataset.scriptVersion = SCRIPT_VERSION;
-        tabLabel.dataset.iconUrl = ICON_SRC.discord.src;
-        tabLabel.dataset.userscriptUrl = SCRIPT_URL;
-        tabPane.innerHTML = TRUSTED_TYPE_POLICY.createHTML(settingsHtml);
-
-        // If previously selected country doesn't have states, set the state to "No State".
-        if (!STATE_DB[LS.get(KEYS_IDS.WMESTDCountry)]) {
-            LS.set(KEYS_IDS.WMESTDState, `${LS.get(KEYS_IDS.WMESTDCountry)}_ns`);
-            neededParams.WMESTDState = LS.get(KEYS_IDS.WMESTDState);
-        }
-
-        updateStateSelect();
-        updateServerConfig();
-
-        // Wire up listeners
-        document.getElementById(KEYS_IDS.WMESTDCountry).addEventListener('change', onCountryChanged, false);
-        document.getElementById(KEYS_IDS.WMESTDState).addEventListener('change', onStateChanged, false);
-        document.getElementById(KEYS_IDS.WMESTDDebug).addEventListener('change', (event) => {
-            DEBUG = event.target.checked;
-            LS.set(KEYS_IDS.WMESTDDebug, DEBUG);
-            $(`#${KEYS_IDS.WMESTDChannel}`).css('display', DEBUG ? 'block' : 'none');
-            LOG.warn(`DEBUG mode is now ${DEBUG ? 'enabled' : 'disabled'}`);
-        }, false);
-        document.getElementById(KEYS_IDS.WMESTDAutoZoom).addEventListener('change', (event) => {
-            autoZoom = event.target.checked;
-            LS.set(KEYS_IDS.WMESTDAutoZoom, autoZoom);
-            LOG.warn(`Auto Zoom is now ${autoZoom ? 'enabled' : 'disabled'}`);
-        }, false);
-        // document.getElementById(KEYS_IDS.WMESTDLanguage).addEventListener('change', onLanguageChanged, false);
-
-        LOG.info("Settings tab loaded in Sidebar");
     });
+}
+
+/**
+ * Get the localised string for a given action, or return the action key if no localisation is found.
+ * @param action
+ * @param defaultValue
+ * @return {String|*}
+ */
+function getActionL18n(action, defaultValue = null) {
+    // Only use default value if it is not null; An empty string is a valid default value, so we don't want to override it with the action key
+    defaultValue = (defaultValue === null) ? action : defaultValue;
+    return ACTION_LOCALES[action] || defaultValue; // Fallback to the action key if no localisation is found
+}
+
+/**
+ * Get the localised string for a given issue type, or return the issue type key if no localisation is found.
+ * @param issueType
+ * @param defaultValue
+ * @return {*}
+ */
+function getIssueTypeL18n(issueType, defaultValue = "General Error") {
+    return ISSUE_TYPE_LOCALES[issueType] || defaultValue; // Fallback to the issue type key if no localisation is found
+}
+
+/**
+ * Formats a past timestamp as a relative time, e.g. "3 days ago".
+ * @param {number} timestamp Epoch time in milliseconds (values below 1e12 are treated as seconds).
+ * @return {string} Empty string if the timestamp is invalid.
+ */
+function formatTimeAgo(timestamp) {
+    if (!Number.isFinite(timestamp)) return "";
+    const ms = timestamp < 1e12 ? timestamp * 1000 : timestamp;
+    const seconds = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    const units = [["year", 31536000], ["month", 2592000], ["day", 86400], ["hour", 3600], ["minute", 60]];
+    const [unit, size] = units.find(([, unitSeconds]) => seconds >= unitSeconds) ?? ["second", 1];
+    return new Intl.RelativeTimeFormat(I18n.locale, {numeric: "auto"}).format(-Math.floor(seconds / size), unit);
+}
+
+/**
+ * Get the localised string for a given issue subtype, or return the issue subtype key if no localisation is found.
+ * @param issueType
+ * @param issueSubtype
+ * @param defaultValue
+ * @return {String|*}
+ */
+function getIssueSubtypeL18n(issueType, issueSubtype, defaultValue = "General Error") {
+    return ISSUE_SUBTYPE_LOCALES[issueType]?.[issueSubtype] || defaultValue; // Fall back to the default value if no localisation is found
+}
+
+/**
+ * Get the localised string for a given satellite imagery reason, or return the reason key if no localisation is found.
+ * @param reason
+ * @param defaultValue
+ * @return {String|*}
+ */
+function getSatImagesReasonL18n(reason, defaultValue = null) {
+    // Only use default value if it is not null; An empty string is a valid default value, so we don't want to override it with the reason key
+    defaultValue = (defaultValue === null) ? reason : defaultValue;
+    return SAT_IMAGES_REASONS_LOCALES[reason] || defaultValue; // Fallback to the reason key if no localisation is found
+}
+
+/**
+ * Get the localised string for a given satellite imagery freshness, or return the freshness key if no localisation is found.
+ * @param freshness
+ * @param defaultValue
+ * @return {String|*}
+ */
+function getSatImagesFreshnessL18n(freshness, defaultValue = null) {
+    // Only use default value if it is not null; An empty string is a valid default value, so we don't want to override it with the freshness key
+    defaultValue = (defaultValue === null) ? freshness : defaultValue;
+    return SAT_IMAGES_FRESHNESS_LOCALES[freshness] || defaultValue; // Fallback to the freshness key if no localisation is found
+}
+
+/**
+ * Get the icon for a given action, or a default question mark icon if the action is not recognised.
+ * @param action
+ * @param preposition
+ * @return {*|jQuery|JQuery<HTMLElement>|HTMLElement}
+ */
+function getActionIcon(action, preposition = "for") {
+    const $icon = $(ACTION_ICONS[action] || `<button id="${KEYS_IDS.WMESTDIconPrefix}-${action}" class="${action}" style="border:none; background-color: transparent;" title="Ask ${preposition} ${action}"><i class="fa fas fa-question-circle" style="color:#000000; font-size: ${ICON_HEIGHT};"></i></button>`); // Fallback to a question mark icon if no icon is found
+    $icon.prop('title', `Ask ${preposition} ${getActionL18n(action)}`); // Update the title with the localised action name
+    return $icon;
 }
 
 /**
  * Returns the segment corresponding to the given segment ID, or null if not found.
  * @param {number} segmentId
- * @return {Segment|null}
+ * @return {Promise<import('wme-sdk-typings').Segment|null>}
  */
-function getSegment(segmentId) {
+async function getSegment(segmentId) {
     try {
-        return wmeSdk.DataModel.Segments.getById({segmentId: segmentId});
+        LOG.debug(`Retrieving segment with ID ${segmentId}`);
+        const segment = wmeSdk.DataModel.Segments.getById({segmentId: segmentId});
+        if (segment) {
+            LOG.debug(`Segment ${segmentId} found in DataModel`);
+            return segment;
+        }
+        // Ensure the segment is loaded in the DataModel
+        return await wmeSdk.DataModel.Segments.findSegment({segmentId: segmentId}).then((segment) => {
+            LOG.debug(`Segment ${segmentId} loaded from external sources: ${segment ? 'found' : 'not found'}`);
+            return segment;
+        });
     } catch (e) {
         LOG.error(`Error retrieving segment with ID ${segmentId}: ${e}`);
         return null;
@@ -996,12 +1291,12 @@ function getSegment(segmentId) {
 /**
  * Returns an array of segments corresponding to the given segment IDs.
  * @param {number[]} segmentIds
- * @return {Segment[]}
+ * @return {Promise<import('wme-sdk-typings').Segment[]>}
  */
-function getSegments(segmentIds) {
+async function getSegments(segmentIds) {
     const segments = [];
     for (const segmentId of segmentIds) {
-        const segment = getSegment(segmentId);
+        const segment = await getSegment(segmentId);
         if (segment) {
             segments.push(segment);
         }
@@ -1011,8 +1306,8 @@ function getSegments(segmentIds) {
 
 /**
  * Returns an array of all alternate streets for the given segments.
- * @param {Segment[]} segments
- * @return {Street[]}
+ * @param {import('wme-sdk-typings').Segment[]} segments
+ * @return {import('wme-sdk-typings').Street[]}
  */
 function getAllAlternateStreets(segments) {
     const alternateStreets = [];
@@ -1026,7 +1321,7 @@ function getAllAlternateStreets(segments) {
 
 /**
  * Returns the most common street name among the given segments, or null if no common name is found.
- * @param {Segment[]} segments
+ * @param {import('wme-sdk-typings').Segment[]} segments
  * @return {null|string}
  */
 function getCommonStreetName(segments) {
@@ -1049,16 +1344,16 @@ function getCommonStreetName(segments) {
 /**
  * Finds the closest on-screen drivable segment to the given point, ignoring PLR and PR segments if the options are set
  * @function findClosestSegment
- * @param {Point|Polygon} featureGeometry The given point or polygon to which find the closest segment.
+ * @param {import('wme-sdk-typings').Point|import('wme-sdk-typings').Polygon} featureGeometry The given point or polygon to which find the closest segment.
  * @param {boolean} ignorePLR If true, "Parking Lot Road" segments will be ignored when finding the closest segment.
  * @param {boolean} ignoreUnnamedPR If true, "Private Road" segments will be ignored when finding the closest segment.
- * @returns {Segment | undefined} The closest segment to the given point, or undefined if no segments are found.
+ * @returns {import('wme-sdk-typings').Segment | undefined} The closest segment to the given point, or undefined if no segments are found.
  **/
 function findClosestSegment(featureGeometry, ignorePLR, ignoreUnnamedPR) {
     /**
      * Returns an array of all segments in the current extent
      * @function getOnscreenSegments
-     * @returns {Segment[]} An array of all segments in the current extent
+     * @returns {import('wme-sdk-typings').Segment[]} An array of all segments in the current extent
      **/
     function getOnscreenSegments() {
         let wmeAllSegments = wmeSdk.DataModel.Segments.getAll();
@@ -1111,7 +1406,8 @@ function findClosestSegment(featureGeometry, ignorePLR, ignoreUnnamedPR) {
             let featurePointPolygon;
             if (featureGeometry.type === 'Point') {
                 featurePointPolygon = turf.point(featureGeometry.coordinates);
-            } else if (featureGeometry.type === 'Polygon') {
+            }
+            else if (featureGeometry.type === 'Polygon') {
                 featurePointPolygon = turf.center(turf.points(featureGeometry.coordinates[0]));
             }
 
@@ -1165,6 +1461,168 @@ function getRequiredRankForSatImages() {
 }
 
 /**
+ * Whether an individual Suggestion within an EditSuggestion is still unresolved.
+ * @param {import('wme-sdk-typings').Suggestion} suggestion
+ * @returns {boolean}
+ */
+function isSuggestionOpen(suggestion) {
+    if (!suggestion.resolutionData?.length) {
+        LOG.debug(`Suggestion ${suggestion.id} has no resolution data; assuming it is open`);
+        return true;
+    }
+    const latest = suggestion.resolutionData.reduce((a, b) => (b.createdOn >= a.createdOn ? b : a));
+    LOG.debug(`Suggestion ${suggestion.id} latest resolution: ${latest.resolution}; isOpen: ${latest.resolution === ES_STATUS.open}`);
+    return latest.resolution === ES_STATUS.open;
+}
+
+/**
+ * Resolves 0-based lock rank(s) for a single SuggestionEntityEdit from the WME DataModel.
+ * @param {{actionType: string, objectType: string, objectId: string|number|null}} edit
+ * @returns {number[]}
+ */
+async function getEntityEditLockRanks({objectType, objectId}) {
+    LOG.debug(`Getting entity edit lock ranks for ${objectType} (${objectId})`);
+    if (!objectId) return [];
+
+    const computedRanks = new Set();
+
+    const segRank = (seg) => Math.max(seg?.lockRank ?? 0, seg?.rank ?? 0);
+
+    try {
+        switch (objectType) {
+            case "segment": {
+                const seg = await getSegment(Number(objectId));
+                seg ? computedRanks.add(segRank(seg)) : LOG.debug(`Segment ${objectId} not found`);
+                break;
+            }
+            case "street": {
+                LOG.debug('Streets do not have a lock rank, hence we cannot determine a lock rank for this object type. Returning an empty array.');
+                break;
+            }
+            case "node": {
+                const node = wmeSdk.DataModel.Nodes.getById({nodeId: Number(objectId)});
+                node ? (await getSegments(node.connectedSegmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`Node ${objectId} not found`);
+                break;
+            }
+            case "nodeConnection":
+            case "pathConnection":
+            case "junctionConnection": {
+                // It seems like the objectId contains a superflous '/' in the middle, so we need to remove it
+                const turnId = String(objectId).replace('/', '');
+                let turn = wmeSdk.DataModel.Turns.getById({turnId}); // Data may not exist in the DataModel, so we may have to issue a refresh
+                if (turn) {
+                    (await getSegments([turn.fromSegmentId, turn.toSegmentId, ...(turn.segmentPath ?? [])])).forEach(seg => computedRanks.add(segRank(seg)));
+                }
+                else {
+                    LOG.debug(`Turn ${turnId} not found in DataModel, attempting to manually get the fromSegmentId and toSegmentId from the objectId...`);
+                    // We may want to manually get the fromSegmentId and toSegmentId from the objectId (separated by a `/`).
+                    // Segment IDs are numeric, with a single character suffix ('r' or 'f') to indicate the direction of the segment. This suffix must also be removed.
+                    // This may still fail if the individual segment IDs are not valid, but we can at least try to get the lock ranks for the segments if they are valid.
+                    (await getSegments(objectId.split('/').map(id => Number(id.slice(0, -1))))).forEach(seg => computedRanks.add(segRank(seg)));
+                }
+                break;
+            }
+            case "junction": {
+                const junction = wmeSdk.DataModel.Junctions.getById({junctionId: Number(objectId)});
+                junction ? (await getSegments(junction.segmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`Junction ${objectId} not found`);
+                break;
+            }
+            case "bigJunction": {
+                const jb = wmeSdk.DataModel.BigJunctions.getById({bigJunctionId: Number(objectId)});
+                jb ? (await getSegments(jb.segmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`BigJunction ${objectId} not found`);
+                break;
+            }
+            case "venue": {
+                const venue = wmeSdk.DataModel.Venues.getById({venueId: String(objectId)});
+                venue ? computedRanks.add(venue.lockRank ?? 0) : LOG.debug(`Venue ${objectId} not found`);
+                break;
+            }
+            case "permanentHazard": {
+                // Hazard can be any sub-class of BasePermanentHazard. Interface defines a `lockRank`, some may also have `rank`.
+                const hazard = wmeSdk.DataModel.PermanentHazards.getById({hazardId: Number(objectId)});
+                hazard ? computedRanks.add(hazard.lockRank ?? ACTION_MIN_RANK[ACTIONS.hazard]) : LOG.debug(`PermanentHazard ${objectId} not found`);
+                hazard?.segmentId ? computedRanks.add(segRank(await getSegment(hazard.segmentId))) : LOG.debug(`PermanentHazard ${objectId} not found or has no segmentId`);
+                break;
+            }
+            case "roadClosure": {
+                const rc = wmeSdk.DataModel.RoadClosures.getById({roadClosureId: String(objectId)});
+                const seg = rc ? await getSegment(rc.segmentId) : null;
+                computedRanks.add(Math.max(ACTION_MIN_RANK[ACTIONS.closure], seg ? segRank(seg) : 0))
+                break;
+            }
+            case "turnClosure": {
+                const tc = wmeSdk.DataModel.TurnClosures.getById({turnClosureId: String(objectId)});
+                const segRanks = tc ? (await getSegments([tc.fromSegmentId, tc.toSegmentId])).map(segRank) : [];
+                computedRanks.add(Math.max(ACTION_MIN_RANK[ACTIONS.closure], ...segRanks));
+                break;
+            }
+            case "mapComment": {
+                const mc = wmeSdk.DataModel.MapComments.getById({mapCommentId: String(objectId)});
+                computedRanks.add(mc ? mc.lockRank ?? 0 : 0);
+                break;
+            }
+            case "majorTrafficEvent": {
+                const mte = wmeSdk.DataModel.MajorTrafficEvents.getById({majorTrafficEventId: String(objectId)});
+                computedRanks.add(mte ? mte.lockRank ?? 0 : 0);
+                break;
+            }
+            default:
+                LOG.debug(`Unhandled EditSuggestion objectType: ${objectType} (${objectId})`);
+                break;
+        }
+    } catch (e) {
+        LOG.error(`Error getting lock ranks for objectType: ${objectType}, objectId: ${objectId}; ${e}`);
+    }
+    LOG.debug(`Computed lock ranks for ${objectType} (${objectId}): ${JSON.stringify([...computedRanks])}`);
+    return [...computedRanks];
+}
+
+/**
+ * Returns all 0-based lock ranks of objects affected by unresolved suggestions in an EditSuggestion.
+ * This includes the rank of the editor who submitted the suggestion.
+ * @param {import('wme-sdk-typings').EditSuggestion} es
+ * @returns {Promise<number[]>}
+ */
+async function getEditSuggestionLockRanks(es) {
+    LOG.debug(`Getting lock ranks for EditSuggestion ${es.id}; ${es.suggestions?.length ?? 0} suggestions`);
+
+    if (ES_LOCK_RANKS_CACHE.has(es.id)) {
+        const ranks = ES_LOCK_RANKS_CACHE.get(es.id);
+        LOG.debug(`\tCache hit for EditSuggestion ${es.id}: ${ranks}`);
+        return ranks;
+    }
+
+    if (!es?.suggestions?.length) return [];
+
+    const lockRanks = new Set();
+
+    if (es.source === "WME" && es.modificationData?.createdBy) {
+        const editorRank = wmeSdk.DataModel.Users.getByUserName({userName: es.modificationData.createdBy})?.rank ?? 0
+        lockRanks.add(editorRank);
+        LOG.debug(`\tEditSuggestion ${es.id} is from WME by ${es.modificationData?.createdBy} (${editorRank});`);
+    }
+    const edits = es.suggestions
+        .filter(isSuggestionOpen)
+        .flatMap((suggestion) => suggestion.edits ?? []);
+    LOG.debug(`\tEditSuggestion ${es.id} has ${edits.length} unresolved edits; ${JSON.stringify(edits)}`);
+
+    const ranksByEdit = await Promise.all(edits.map(getEntityEditLockRanks));
+    for (const rank of ranksByEdit.flat()) {
+        lockRanks.add(rank);
+    }
+
+    const ranks = [...lockRanks].filter(Number.isFinite);
+    if (ranks.length !== lockRanks.size) {
+        LOG.warn(`Invalid lock ranks for EditSuggestion ${es.id}: ${JSON.stringify([...lockRanks])}`);
+    }
+
+    ES_LOCK_RANKS_CACHE.set(es.id, ranks);
+    LOG.debug(`\tLock ranks for EditSuggestion ${es.id}: ${JSON.stringify(ranks)}`);
+
+    return ranks;
+}
+
+/**
  * Returns an array of cities that are currently in view on the map.
  * @return {Promise<*[]>}
  */
@@ -1187,60 +1645,105 @@ async function getCitiesInView() {
 }
 
 /**
- * Create the permalink for the object or objects crafted request.
- * Called from {@link constructRequest()}.
- * @param {("Unlock"|"Lock"|"Validation"|"Closure"|"Open")} iconAction ACTIONS enum value. Used to determine the required lock level for the request.
- * @returns {{permalink: string, selectionTypeText: string, requiredRank: number, suggestedLockLevel: number, cityName: string, stateName: string, countryName: string, hasUnsavedChanges: boolean} | null} Object containing the permalink and other information about the selection.
+ * Returns the current WME permalink (map position, zoom, env and current selection, including issues) as generated by the SDK.
+ * @param {number|null} [requestedLock] Lock level to auto-apply on load (`wmestdto` param); only used for Lock/Unlock requests.
+ * @returns {string}
  */
-function getPermalinkCleaned(iconAction) {
-    let urlPrefix = `https://${WME_HOSTS.prod}/editor?env=${wmeSdk.Settings.getRegionCode()}&`;
-    let cityName;
-    let stateName;
-    let countryName;
-    let selectedIds;
-    let selectionTypeL10n;
-    let selectionName;
-    let selectionCount;
-    let selectionTypeParam;
-    let selectionAddress;
-    let hasUnsavedChanges = false;
-    /* Required Editor Rank who could act on this request */
-    let requiredRank;
-    let requiredRanks = [];
-    let shouldBeLockedAtDefault = 1; // Default L1, but will be updated based on selection
-    let shouldBeLockedAts = [];
+function buildPermalink(requestedLock = null) {
+    const permalink = wmeSdk.Map.getPermalink();
+    return requestedLock === null ? permalink : `${permalink}${permalink.includes("?") ? "&" : "?"}wmestdto=${requestedLock}`;
+}
 
-    let center = wmeSdk.Map.getMapCenter();
-    let mapCenter = new OpenLayers.Geometry.Point(center.lon, center.lat);
-    let currentLocCoords = (new OpenLayers.LonLat(mapCenter.x, mapCenter.y)).toString().replace(',', '&'); // lon=x&lat=y
-    // Minimum zoom level for venues should be 17
-    let currentZoomLevel = wmeSdk.Map.getZoomLevel();
-    let zoomLevel = `&zoomLevel=${currentZoomLevel}`;
+/**
+ * Recommended Lock. Gets the previously defined by the community lock level for the segment `roadType`.
+ * @param {import('wme-sdk-typings').Segment} segment One of selected segment(s) from WME SDK.
+ * @returns {number} `ShouldBeLockedAt` as stated in the `RoadType` segment.
+ */
+function getShouldBeLockedAt(segment) {
+    const shouldBeLockedAtDefault = 1; // Default L1
+    const countryLocks = COUNTRY_LOCKS_DB[LS.get(KEYS_IDS.WMESTDCountry)];
+    const countryLockLevel = {
+        [WME_ROAD_TYPES.STREET]: countryLocks.str_lvl,
+        [WME_ROAD_TYPES.PRIMARY_STREET]: countryLocks.pri_lvl,
+        [WME_ROAD_TYPES.FREEWAY]: countryLocks.fwy_lvl,
+        [WME_ROAD_TYPES.RAMP]: countryLocks.rmp_lvl,
+        [WME_ROAD_TYPES.MAJOR_HIGHWAY]: countryLocks.maj_lvl,
+        [WME_ROAD_TYPES.MINOR_HIGHWAY]: countryLocks.min_lvl,
+    }
+    let shouldBeLockedAt = segment.lockRank + 1; // 0-based index
+    let roadType = segment.roadType;
 
-    /**
-     * Recommended Lock. Gets the previously defined by the community lock level for the segment `roadType`.
-     * @param {Segment} segment One of selected segment(s) from WME SDK.
-     * @returns {number} `ShouldBeLockedAt` as stated in the `RoadType` segment.
-     */
-    function getShouldBeLockedAt(segment){
-        const countryLocks = COUNTRY_LOCKS_DB[LS.get(KEYS_IDS.WMESTDCountry)];
-        const countryLockLevel = {
-            [WME_ROAD_TYPES.STREET]: countryLocks.str_lvl,
-            [WME_ROAD_TYPES.PRIMARY_STREET]: countryLocks.pri_lvl,
-            [WME_ROAD_TYPES.FREEWAY]: countryLocks.fwy_lvl,
-            [WME_ROAD_TYPES.RAMP]: countryLocks.rmp_lvl,
-            [WME_ROAD_TYPES.MAJOR_HIGHWAY]: countryLocks.maj_lvl,
-            [WME_ROAD_TYPES.MINOR_HIGHWAY]: countryLocks.min_lvl,
+    try {
+        return Math.max(shouldBeLockedAt, countryLockLevel[roadType]); // If the recommended lock level is higher than the current lock level
+    } catch (e) {
+        LOG.error(`Error getting ShouldBeLockedAt for RoadType ${roadType}: ${e}`);
+        return shouldBeLockedAtDefault; // Return default lock level if error occurs
+    }
+}
+
+/**
+ * Suggested lock level (1-indexed) for the given segments. Only used for Lock requests.
+ * @param {import('wme-sdk-typings').Segment[]} segments
+ * @returns {number}
+ */
+function getSuggestedLockLevel(segments) {
+    return Math.max(1, ...segments.map(getShouldBeLockedAt));
+}
+
+/**
+ * Required editor rank (1-indexed, L1-L6) who could act on this request.
+ * @param {number[]} lockRanks 0-based lock ranks of the selected features.
+ * @param {string} iconAction ACTIONS enum value.
+ * @returns {number}
+ */
+function getRequiredRank(lockRanks, iconAction) {
+    return Math.max(Math.max(...lockRanks, 0), ACTION_MIN_RANK[iconAction] ?? 0) + 1; // Normalised index to 1-indexed for display purposes (L1-L6)
+}
+
+/**
+ * City, state and country names for the given address, falling back to the ones at the map centre.
+ * @param {{city?: {name?: string}, state?: {name?: string}, country?: {name?: string}} | null} [address]
+ * @returns {{cityName: string, stateName: string, countryName: string}}
+ */
+function getLocationNames(address) {
+    return {
+        cityName: address?.city?.name ?? wmeSdk.DataModel.Cities.getTopCity()?.name ?? "",
+        stateName: address?.state?.name ?? wmeSdk.DataModel.States.getTopState()?.name ?? "",
+        countryName: address?.country?.name ?? wmeSdk.DataModel.Countries.getTopCountry()?.name ?? "",
+    };
+}
+
+/**
+ * Human-readable description of the selection, e.g. "a segment: Main St" or "3 segments: Main St".
+ * @param {{count: number, typeL10n: string, name: string}} selection
+ * @returns {string}
+ */
+function buildSelectionText({count, typeL10n, name}) {
+    return `${count > 1 ? `${count} ${typeL10n}${translationsInfo[29]}` : `${translationsInfo[30]} ${typeL10n}`}${name ? `: ${name}` : ""}`; // s or a
+}
+
+/**
+ * Describes what a request is about: the open Issue Tracker item for issue actions, or the selected map features otherwise.
+ * Called from {@link constructRequest()}.
+ * @param {string} iconAction ACTIONS enum value.
+ * @returns {{kind: "issue"|"feature", text: string, address: (object|null), lockRanks: number[], segments: import('wme-sdk-typings').Segment[], hasUnsavedChanges: boolean} | null} `null` if there is nothing supported to act on.
+ */
+async function getSelectionContext(iconAction) {
+    const issueType = ISSUE_ACTION_TYPES[iconAction];
+    if (issueType) {
+        // Issue actions don't need (and may not have) a feature selection.
+        if (activeIssue?.type !== issueType) {
+            LOG.warn(`No open ${issueType} for action ${iconAction}`);
+            return null;
         }
-        let shouldBeLockedAt = segment.lockRank + 1; // 0-based index
-        let roadType = segment.roadType;
-
-        try {
-            return Math.max(shouldBeLockedAt, countryLockLevel[roadType]); // If the recommended lock level is higher than the current lock level
-        } catch (e) {
-            LOG.error(`Error getting ShouldBeLockedAt for RoadType ${roadType}: ${e}`);
-            return shouldBeLockedAtDefault; // Return default lock level if error occurs
-        }
+        return {
+            kind: "issue",
+            text: `${getIssueTypeL18n(issueType)}${activeIssue.summary ? `: ${activeIssue.summary}` : ""}`,
+            address: null,
+            lockRanks: activeIssue.lockRanks ?? [],
+            segments: [],
+            hasUnsavedChanges: false,
+        };
     }
 
     /*
@@ -1256,48 +1759,43 @@ function getPermalinkCleaned(iconAction) {
     LOG.debug(selectedFeatures);
 
     // Only proceed if one or more supported features are selected.
-    if (!selectedFeatures || !Object.values(FEATURES).includes(selectedFeatures.objectType) || !selectedFeatures.ids) return null;
+    if (!selectedFeatures || !Object.values(FEATURES).includes(selectedFeatures.objectType) || !selectedFeatures.ids?.length) return null;
 
-    // Proceed to build the permalink and other information about the selection.
-    selectedIds = selectedFeatures.ids;
-    selectionCount = selectedIds.length;
+    const selectedIds = selectedFeatures.ids;
+    let typeL10n;
+    let name;
+    let address;
+    let hasUnsavedChanges = false;
+    let segments = [];
+    const lockRanks = [];
 
     switch (selectedFeatures.objectType) {
         case FEATURES.segment: {
-            selectionTypeL10n = translationsInfo[28]; // segment
-            selectionName = getCommonStreetName(getSegments(selectedIds)) || "";
-            selectionTypeParam = "&segments=";
-            // For each selected segment
-            for (const segmentId of selectedIds) {
-                const segment = getSegment(segmentId);
-                selectionAddress = wmeSdk.DataModel.Segments.getAddress({segmentId: segmentId});
-                hasUnsavedChanges ||= segmentId < 0;
-                requiredRanks.push(segment.lockRank ?? segment.rank); // `lockRank` is user applied lock level, `rank` is the Waze's default lock level for the segment.
-                shouldBeLockedAts.push(getShouldBeLockedAt(segment));
-                LOG.debug(segment);
+            typeL10n = translationsInfo[28]; // segment
+            segments = await getSegments(selectedIds);
+            name = getCommonStreetName(segments) || "";
+            address = wmeSdk.DataModel.Segments.getAddress({segmentId: selectedIds[selectedIds.length - 1]});
+            for (const segment of segments) {
+                lockRanks.push(segment.lockRank ?? segment.rank); // `lockRank` is user applied lock level, `rank` is the Waze's default lock level for the segment.
             }
+            hasUnsavedChanges = selectedIds.some(segmentId => segmentId < 0);
             break;
         }
         case FEATURES.venue: {
             const venue = wmeSdk.DataModel.Venues.getById({venueId: selectedIds[0]}); // Could return null if the venue is not found, but we assume it exists since it was selected.
-            selectionAddress = wmeSdk.DataModel.Venues.getAddress({venueId: selectedIds[0]});
-            selectionTypeL10n = `${venue.isResidential ? `${translationsInfo[70]} `: ""}${translationsInfo[23]}`; // (residential)?venue(: name)?
-            selectionName = venue.name || "";
-            selectionTypeParam = "&venues=";
-            zoomLevel = `&zoomLevel=${Math.max(currentZoomLevel, ACTION_MIN_ZOOM[FEATURES.venue])}`;
-            requiredRanks.push(venue.lockRank);
-            LOG.debug(venue);
+            address = wmeSdk.DataModel.Venues.getAddress({venueId: selectedIds[0]});
+            typeL10n = `${venue.isResidential ? `${translationsInfo[70]} ` : ""}${translationsInfo[23]}`; // (residential)?venue(: name)?
+            name = venue.name || "";
+            lockRanks.push(venue.lockRank);
             break;
         }
         case FEATURES.map_comment: {
             const mapComment = wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedIds[0]});
             const closestSegment = findClosestSegment(mapComment.geometry, true, true);
-            selectionAddress = closestSegment ? wmeSdk.DataModel.Segments.getAddress({segmentId: closestSegment.id}) : null; // Map Comment has only geometry (Point|Polygon).
-            selectionTypeL10n = translationsInfo[26]; // map comment
-            selectionName = mapComment.subject || "";
-            selectionTypeParam = "&mapComments=";
-            requiredRanks.push(mapComment.lockRank);
-            LOG.debug(mapComment);
+            address = closestSegment ? wmeSdk.DataModel.Segments.getAddress({segmentId: closestSegment.id}) : null; // Map Comment has only geometry (Point|Polygon).
+            typeL10n = translationsInfo[26]; // map comment
+            name = mapComment.subject || "";
+            lockRanks.push(mapComment.lockRank);
             break;
         }
         default:
@@ -1305,34 +1803,45 @@ function getPermalinkCleaned(iconAction) {
             return null;
     }
 
-    cityName = selectionAddress?.city?.name ?? wmeSdk.DataModel.Cities.getTopCity()?.name ?? "";
-    stateName = selectionAddress?.state?.name ?? wmeSdk.DataModel.States.getTopState()?.name ?? "";
-    countryName = selectionAddress?.country?.name ?? wmeSdk.DataModel.Countries.getTopCountry()?.name ?? "";
-
-    requiredRank = Math.max(
-        Math.max(...requiredRanks, 0), // Get the highest required rank from the selected segments, default to 0 if no segments are selected
-        [ACTIONS.closure, ACTIONS.open].includes(iconAction) ? 2 : 0, // If the action is closure or open, ensure the required rank is at least 2 (L3)
-        [ACTIONS.hazard].includes(iconAction) ? 1 : 0, // If the action is to add permanent hazard, ensure the required rank is at least 1 (L2)
-        [ACTIONS.city_seeding].includes(iconAction) ? 3 : 0, // If the action is to seed new cities, ensure the required rank is at least 3 (L4)
-        [ACTIONS.sat_images].includes(iconAction) ? 4 : 0, // If the action is to request new satellite imagery, ensure the required rank is at least 4 (L5)
-        [ACTIONS.shields].includes(iconAction) ? 3 : 0 // If the action is to request new shields, ensure the required rank is at least 3 (L4)
-    ) + 1; // Normalised index to 1-indexed for display purposes (L1-L6)
-
-    let PL = `${urlPrefix}${currentLocCoords}${zoomLevel}${selectionTypeParam}${selectedIds.join(",")}`;
-    const selectionTypeText = `${selectionCount > 1 ? `${selectionCount} ${selectionTypeL10n}${translationsInfo[29]}` : `${translationsInfo[30]} ${selectionTypeL10n}`}${selectionName ? `: ${selectionName}` : ""}`; // s or a
-
-    // Return built object containing all parameters
-    LOG.info('Permalink generated');
     return {
-        permalink: PL,
-        hasUnsavedChanges: hasUnsavedChanges,
-        selectionTypeText: selectionTypeText,
-        requiredRank: requiredRank,
-        suggestedLockLevel: Math.max(...shouldBeLockedAts, shouldBeLockedAtDefault), // This is only used for Lock requests.
-        cityName: cityName,
-        stateName: stateName,
-        countryName: countryName
+        kind: "feature",
+        text: buildSelectionText({count: selectedIds.length, typeL10n, name}),
+        address,
+        lockRanks,
+        segments,
+        hasUnsavedChanges,
     };
+}
+
+/**
+ * Returns the server configuration for the currently selected server, or the server configuration for current location if auto-select is enabled and the zoom level is greater than 11.
+ * This allows the user to have their default State channel selected, but if they zoom in to a specific area, the script will automatically select the server for that location.
+ * @return {*|{metadata: {serverKey: *, serverName: *, countryName: *, stateName: *}}|{metadata: {serverKey: *|null|undefined, serverName: string, countryName: string, stateName: string}}}
+ */
+function getDestinationServer() {
+    const currentSelectedServerConfig = {
+        ...SERVER_DB[LS.get(KEYS_IDS.WMESTDServer)],
+        metadata: {
+            serverKey: LS.get(KEYS_IDS.WMESTDServer),
+            serverName: [neededParams.WMESTDCountry, neededParams.WMESTDState].filter(Boolean).join('/'),
+            countryName: neededParams.WMESTDCountry,
+            stateName: neededParams.WMESTDState,
+        },
+    };
+    let serverConfigForLocation, serverName, serverKey, countryName, stateName;
+
+    if (autoSelectServer && wmeSdk.Map.getZoomLevel() > 11) {
+        ({stateName, countryName} = getLocationNames());
+        // Reverse lookup country name from COUNTRY_DB and state name from STATE_DB to find their codes for comparison with the server config.
+        const countryCode = Object.keys(COUNTRY_DB).find(key => COUNTRY_DB[key] === countryName);
+        const stateCode = countryCode ? Object.keys(STATE_DB[countryCode] || {}).find(key => STATE_DB[countryCode][key] === stateName) || "ns" : undefined; // Default to "ns" if no state is found for the country
+        const langCode = "en"; // Default to English; We aren't using LANG_DB currently
+        serverName = [countryName, stateName].filter(Boolean).join('/');
+        serverKey = [countryCode, stateCode, langCode].filter(Boolean).join("_");
+        serverConfigForLocation = SERVER_DB[serverKey];
+    }
+
+    return serverConfigForLocation ? {...serverConfigForLocation, metadata: {serverKey, serverName, countryName, stateName}} : currentSelectedServerConfig;
 }
 
 // Creates the modal HTML for the request form
@@ -1342,10 +1851,17 @@ function getRequestModalHtml() {
 <div id="${KEYS_IDS.WMESTDRequestModal}" style="display:none; position:fixed; inset:0; z-index:99999;">
     <div class="wmestd-modal-backdrop" style="position:absolute; inset:0; background: var(--background_modal, #fff);"></div>
     <div class="wmestd-modal-panel" style="position:relative; width:min(760px, 92vw); max-height:90vh; overflow:auto; margin:5vh auto; border-radius:8px; box-shadow:0 8px 30px rgba(0,0,0,.35); padding:16px; background: var(--background_default, #eee);">
-        <h3 id="wmestd-modal-title" style="margin:0 0 12px 0; text-overflow: ellipsis; overflow: clip; white-space: nowrap; font-size: 1.5rem">Request Details - ${SCRIPT_NAME}</h3>
-        <wz-caption id="wmestd-modal-subtitle" class="subtitle" style="margin:0 0 12px 0; font-weight:normal;">
-            ${translationsInfo[63]} <span id="wmestd-modal-subtitle-channel" style="color: var(--hint-text, #aaa); font-weight: bold; border-bottom-style: dotted; border-bottom-width: thin"></span> Discord ${translationsInfo[21]}.
-        </wz-caption>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
+            <div style="flex:1; min-width:0;">
+                <h3 id="wmestd-modal-title" style="margin:0 0 12px 0; text-overflow: ellipsis; overflow: clip; white-space: nowrap; font-size: 1.5rem">Request Details - ${SCRIPT_NAME}</h3>
+                <wz-caption id="wmestd-modal-subtitle" class="subtitle" style="margin:0 0 12px 0; font-weight:normal;">
+                    ${translationsInfo[63]} <span id="wmestd-modal-subtitle-channel" style="color: var(--hint-text, #aaa); font-weight: bold; border-bottom-style: dotted; border-bottom-width: thin"></span> Discord ${translationsInfo[21]}.
+                </wz-caption>
+            </div>
+            <button id="wmestd-close-btn" type="button" title="Close" aria-label="Close" class="text-danger" style="flex:0 0 auto; border:none; background-color: transparent; cursor:pointer; padding:4px; display:flex; align-items:center;">
+                <i class="fa fas fa-circle-xmark" style="font-size: 1.5rem;"></i>
+            </button>
+        </div>
 
         <div id="wme-reason-and-details-row" style="border:1px solid #ddd; border-radius:6px; padding:10px; margin-bottom:10px;">
             <div id="wmestd-reason-row" style="margin-bottom:10px;">
@@ -1420,13 +1936,13 @@ function getRequestModalHtml() {
             <label for="wmestd-sat-images-reason" style="display: flex"><strong>${translationsInfo[82]} *</strong></label>
             <wz-caption class="subtitle" style="display: flex; width: stretch; font-weight:normal; color: var(--disabled_text, #999); margin-bottom:5px; margin-top: -5px">${translationsInfo[94]}</wz-caption>
             <wz-select id="wmestd-sat-images-reason" name="wmestd-sat-images-reason" placeholder="${translationsInfo[97]}">
-                ${Object.entries(SAT_IMAGES_REASONS).map(([, reasonValue]) => `<wz-option value="${reasonValue}">${SAT_IMAGES_REASONS_LOCALES[reasonValue]}</wz-option>`).join("")}
+                ${Object.entries(SAT_IMAGES_REASONS).map(([, reasonValue]) => `<wz-option value="${reasonValue}">${getSatImagesReasonL18n(reasonValue)}</wz-option>`).join("")}
             </wz-select>
 
             <label for="wmestd-sat-images-freshness" style="display: flex; margin-top:10px;"><strong>${translationsInfo[87]} *</strong></label>
             <wz-caption class="subtitle" style="display: flex; width: stretch; font-weight:normal; color: var(--disabled_text, #999); margin-bottom:5px; margin-top: -5px">${translationsInfo[95]}</wz-caption>
             <wz-chip-select id="wmestd-sat-images-freshness" name="wmestd-sat-images-freshness">
-                ${Object.entries(SAT_IMAGES_FRESHNESS).map(([, freshnessValue], idx) => `<wz-checkable-chip ${idx === 0 ? 'checked=""' : ""} value="${freshnessValue}" size="lg">${SAT_IMAGES_FRESHNESS_LOCALES[freshnessValue]}</wz-checkable-chip>`).join("")}
+                ${Object.entries(SAT_IMAGES_FRESHNESS).map(([, freshnessValue], idx) => `<wz-checkable-chip ${idx === 0 ? 'checked=""' : ""} value="${freshnessValue}" size="lg">${getSatImagesFreshnessL18n(freshnessValue)}</wz-checkable-chip>`).join("")}
             </wz-chip-select>
 
             <label for="wmestd-sat-images-city" style="display: flex; margin-top:10px;"><strong>${translationsInfo[14]} *</strong></label>
@@ -1473,12 +1989,12 @@ function getRequestModalHtml() {
  * @param {number} context.requiredRank The required rank for the request.
  * @param {string} context.iconActionLocale The localized string for the action type (e.g., "Lock", "Unlock").
  * @param {Function} context.basePreviewBuilder A function that builds the preview text for the request based on the collected data.
- * @returns {Promise<{cancelled: boolean, reason: string, details: string, isLockType: boolean, isClosureType: boolean, isCitySeedingType: boolean, lockLevel: number|null, closureStart: string|null, closureEnd: string|null, closureDirection: string|null, mapNoteConfirmed: boolean, requestedPHType: string|null, citySeedingName: string|null, satImagesFreshness: string|null, satImagesCity: string|null }>} A Promise that resolves with the collected request details.
+ * @returns {Promise<{cancelled: boolean, dismissed: (boolean|undefined), reason: string, details: string, isLockType: boolean, isClosureType: boolean, isCitySeedingType: boolean, lockLevel: number|null, closureStart: string|null, closureEnd: string|null, closureDirection: string|null, mapNoteConfirmed: boolean, requestedPHType: string|null, citySeedingName: string|null, satImagesFreshness: string|null, satImagesCity: string|null }>} A Promise that resolves with the collected request details.
  * @see {@link getRequestModalHtml} for the modal HTML structure.
  */
 function collectRequestViaModal(iconAction, context) {
     // context: { permalink, textSelection, locationDetails, suggestedLockLevel, requiredRank, iconActionLocale, basePreviewBuilder }
-    // return: { cancelled, reason, details, isLockType, isClosureType, isCitySeedingType, lockLevel, closureStart, closureEnd, closureDirection, mapNoteConfirmed, requestedPHType, citySeedingName }
+    // return: { cancelled, dismissed (only set when closed via the X button), reason, details, isLockType, isClosureType, isCitySeedingType, lockLevel, closureStart, closureEnd, closureDirection, mapNoteConfirmed, requestedPHType, citySeedingName }
     return new Promise((resolve) => {
         if (!document.getElementById(KEYS_IDS.WMESTDRequestModal)) {
             $("body").append(getRequestModalHtml());
@@ -1517,10 +2033,12 @@ function collectRequestViaModal(iconAction, context) {
         const isHazardType = [ACTIONS.hazard].includes(iconAction);
         const isCitySeedingType = [ACTIONS.city_seeding].includes(iconAction);
         const isSatelliteImageryType = [ACTIONS.sat_images].includes(iconAction);
-        const serverName = {
-            [ACTIONS.city_seeding]: SERVER_DB[LS.get(KEYS_IDS.WMESTDServer)][SERVERS.discord][`channel_${CHANNELS.city_seeding}`],
-            [ACTIONS.sat_images]: SERVER_DB[LS.get(KEYS_IDS.WMESTDServer)][SERVERS.discord][`channel_${CHANNELS.sat_images}`]
-        }[iconAction] || neededParams.WMESTDState;
+        const destinationServer = getDestinationServer();
+        const channelNameOverride = {
+            [ACTIONS.city_seeding]: destinationServer[SERVERS.discord][`channel_${CHANNELS.city_seeding}`],
+            [ACTIONS.sat_images]: destinationServer[SERVERS.discord][`channel_${CHANNELS.sat_images}`]
+        }[iconAction];
+        const serverName = channelNameOverride ? [destinationServer.metadata.countryName, channelNameOverride].join('/') : destinationServer.metadata.serverName;
 
         let skipLockLevelValidation = false;
 
@@ -1586,21 +2104,13 @@ function collectRequestViaModal(iconAction, context) {
             });
         }
 
-        function getSatImagesReasonValue(key) {
-            return SAT_IMAGES_REASONS_LOCALES[key] || "";
-        }
-
-        function getSatImagesFreshnessValue(key) {
-            return SAT_IMAGES_FRESHNESS_LOCALES[key] || "";
-        }
-
         function getSatImagesFreshnessChips() {
             return $satImagesFreshness.find(wzCheckableChipSelector);
         }
 
         function getSelectedSatImagesFreshnessValue() {
             const $selectedChip = getSatImagesFreshnessChips().filter(`${wzCheckableChipSelector}[checked], ${wzCheckableChipSelector}[selected], ${wzCheckableChipSelector}[aria-checked="true"]`).first();
-            return getSatImagesFreshnessValue($selectedChip.attr("value"));
+            return getSatImagesFreshnessL18n($selectedChip.attr("value"), "");
         }
 
         function setSelectedSatImagesFreshness(value) {
@@ -1674,7 +2184,7 @@ function collectRequestViaModal(iconAction, context) {
                 : "";
             const hazardTypeText = isHazardType ? `${translationsInfo[68]}: ${$hazardTypeInput.val() ? ICON_SRC[$hazardTypeInput.val()].title : "-"}` : "";
             const citySeedingNameText = sanitiseString($citySeedingName.val());
-            const satImagesReasonText = isSatelliteImageryType ? `${getSatImagesReasonValue($satImagesReason.val()) || "-"}` : "";
+            const satImagesReasonText = isSatelliteImageryType ? `${getSatImagesReasonL18n($satImagesReason.val(), "-")}` : "";
             const satImagesFreshnessText = isSatelliteImageryType ? `${getSelectedSatImagesFreshnessValue() || "-"}` : "";
             const satImagesCityText = isSatelliteImageryType ? `${$satImagesCity.val() || "-"}` : "";
 
@@ -1702,7 +2212,8 @@ function collectRequestViaModal(iconAction, context) {
                 });
                 if (preview.html) {
                     $preview.html(preview.content);
-                } else {
+                }
+                else {
                     applyDefaultPreviewStyles($preview);
                     $preview.text(preview.content)
                 }
@@ -1742,7 +2253,7 @@ function collectRequestViaModal(iconAction, context) {
 
         // Set up modal title and subtitle, clear inputs, and set up initial state based on request type
         $("#wmestd-modal-title").text(`${context.iconActionLocale} ${translationsInfo[52]} - ${context.locationDetails.formatted || translationsInfo[53]}`);
-        $("#wmestd-modal-subtitle-channel").text(`${neededParams.WMESTDCountry}/${serverName}`);
+        $("#wmestd-modal-subtitle-channel").text(serverName);
         $reason.val("");
         $details.val("");
         $debugLabel.css("display", DEBUG ? "inline" : "none");
@@ -1887,8 +2398,14 @@ function collectRequestViaModal(iconAction, context) {
             $modal.hide();
             resolve({cancelled: true});
         });
+        $modal.on("click", "#wmestd-close-btn", () => {
+            // Unlike Cancel, dismissing the modal doesn't warn that nothing was sent.
+            clearModalErrors();
+            $modal.hide();
+            resolve({cancelled: true, dismissed: true});
+        });
         $modal.on("click", "#wmestd-send-btn", () => {
-            const reason = sanitiseString($reason.val()) || getSatImagesReasonValue($satImagesReason.val());
+            const reason = sanitiseString($reason.val()) || getSatImagesReasonL18n($satImagesReason.val(), "");
             const lockLevel = getSelectedLockLevelValue();
             const citySeedingName = sanitiseString($citySeedingName.val());
             const satImagesFreshness = getSelectedSatImagesFreshnessValue();
@@ -1987,7 +2504,8 @@ function collectRequestViaModal(iconAction, context) {
         $modal.show();
         if ($reason.is(":visible")) {
             $reason.trigger("focus");
-        } else if ($details.is(":visible")) {
+        }
+        else if ($details.is(":visible")) {
             $details.trigger("focus");
         }
     });
@@ -1997,25 +2515,28 @@ function collectRequestViaModal(iconAction, context) {
 async function constructRequest(iconAction) {
     LOG.info(`Constructing request for action: ${iconAction}`);
     let channel;
-    const currentSelectedServerConfig = SERVER_DB[LS.get(KEYS_IDS.WMESTDServer)];
-    const iconActionLocale = ACTION_LOCALES[iconAction] || iconAction; // Default to action if not found in locales
+    const currentSelectedServerConfig = getDestinationServer();
+    const iconActionLocale = getActionL18n(iconAction);
     const unsavedCount = wmeSdk.Editing.getUnsavedChangesCount();
 
-    const plCleaned = getPermalinkCleaned(iconAction);
+    const selectionContext = await getSelectionContext(iconAction);
+    if (!selectionContext) {
+        LOG.warn(`Nothing supported to send a request about for action: ${iconAction}`);
+        WazeWrap.Alerts.warning(SCRIPT_NAME, translationsInfo[16]); // 'Nothing sent'
+        return;
+    }
 
-    if (plCleaned.hasUnsavedChanges || unsavedCount > 0) {
+    if (selectionContext.hasUnsavedChanges || unsavedCount > 0) {
         WazeWrap.Alerts.error(SCRIPT_NAME, translationsInfo[9]); // Unsaved_Objects
         return; // Exit early if there are unsaved changes
     }
 
-    let permalink = plCleaned.permalink;
-    let requiredRank = plCleaned.requiredRank;
-    const textSelection = plCleaned.selectionTypeText;
-    const shouldBeLockedAt = plCleaned.suggestedLockLevel; // This is only used for Lock requests.
+    let permalink = buildPermalink();
+    let requiredRank = getRequiredRank(selectionContext.lockRanks, iconAction);
+    const textSelection = selectionContext.text;
+    const shouldBeLockedAt = getSuggestedLockLevel(selectionContext.segments); // This is only used for Lock requests.
 
-    const cityName = plCleaned.cityName;
-    const stateName = plCleaned.stateName;
-    const countryName = plCleaned.countryName;
+    const {cityName, stateName, countryName} = getLocationNames(selectionContext.address);
     const locationDetails = {
         city: cityName,
         state: stateName,
@@ -2141,7 +2662,9 @@ async function constructRequest(iconAction) {
     LOG.debug("Modal Result: " + JSON.stringify(modalResult, null, 2));
 
     if (modalResult.cancelled) {
-        WazeWrap.Alerts.warning(SCRIPT_NAME, translationsInfo[16]);//'Nothing sent'
+        if (!modalResult.dismissed) {
+            WazeWrap.Alerts.warning(SCRIPT_NAME, translationsInfo[16]);//'Nothing sent'
+        }
         return; // Exit early
     }
 
@@ -2153,7 +2676,7 @@ async function constructRequest(iconAction) {
             const requestedLock = modalResult.lockLevel;
             // This is if the requested lock level is higher than the computed required rank for the selected segments, we need to update it to the requested level
             requiredRank = requestedLock > requiredRank ? requestedLock : requiredRank;
-            permalink = `${permalink}&wmestdto=${requestedLock}`;
+            permalink = buildPermalink(requestedLock);
             break;
         }
 
@@ -2172,10 +2695,6 @@ async function constructRequest(iconAction) {
             channel = CHANNELS.editing;
             let phRankLevel = getRequiredRankForPH(modalResult.requestedPHType);
             requiredRank = Math.max(phRankLevel, requiredRank);
-            // Find a way to replace the zoomLevel URL-param with required zoom level for permanent hazards. This is of the form `&zoomLevel=XX` where XX is the required zoom level for permanent hazards.
-            if (modalResult.requestedPHType) {
-                permalink = permalink.replace(/&zoomLevel=\d+/, `&zoomLevel=${ACTION_MIN_ZOOM[ACTIONS.hazard]}`);
-            }
             break;
         }
 
@@ -2194,6 +2713,14 @@ async function constructRequest(iconAction) {
         case ACTIONS.shields: {
             channel = CHANNELS.editing;
             requiredRank = getRequiredRankForShields();
+            break;
+        }
+
+        case ACTIONS.es_accept:
+        case ACTIONS.es_reject:
+        case ACTIONS.mur_solved:
+        case ACTIONS.mur_rejected: {
+            channel = CHANNELS.editing;
             break;
         }
 
@@ -2221,14 +2748,17 @@ async function constructRequest(iconAction) {
 
     if (DEBUG) {
         LOG.debug("Final message lines: " + JSON.stringify(finalMessageLines, null, 2));
-        WazeWrap.Alerts.info(`${SCRIPT_NAME} Request Created`, TextToSend, true, true, 5000);
+        const previewHtml = `${discordMarkdown.toHTML(TextToSend, {embed: true, cssModuleNames: { 'd-subtext': 'wmestd-subtitle' }})}`;
+        WazeWrap.Alerts.info(`${SCRIPT_NAME} Request Created`, previewHtml, true, true, 5000);
         WazeWrap.Alerts.info(`${SCRIPT_NAME} Permalink`, `<a href="${permalink}" target="_blank">${permalink}</a> `, false, true, 5000);
-
     }
     // END: New workflow for modal dialog to collect request details
 
     // Get the webhooks. TODO: Move this to a separate function that returns the webhook URL based on the selected server and channel.
     for (let destination in currentSelectedServerConfig) {
+        if (!Object.hasOwn(SERVERS, destination)) { // Ignore the additional metadata we have added
+            continue;
+        }
         LOG.debug(`Processing Server Key: ${destination}, Channel: ${channel}, Icon Action: ${iconAction}`);
         switch (destination.toLowerCase()) {
             case SERVERS.discord: {
@@ -2345,7 +2875,8 @@ async function setupIconActions() {
                                 () => reject(`Zoom level too low. Current: ${currentZoomLevel}, Required: ${requiredZoomLevel}`),
                                 `${translationsInfo[59]}`, `${translationsInfo[60]}`
                             );
-                        } else {
+                        }
+                        else {
                             waitAndResolve({waitFor: 125});
 
                         }
@@ -2354,7 +2885,8 @@ async function setupIconActions() {
                         LOG.error(`Error auto zooming to selection: ${e}`);
                         waitAndResolve({waitFor: 0}); // Resolve anyway to allow the request to proceed, even if zooming fails.
                     }
-                } else {
+                }
+                else {
                     waitAndResolve({waitFor: 0});
                 }
             });
@@ -2406,6 +2938,319 @@ async function setupIconActions() {
     }
 }
 
+/**
+ * Resolves a selector for the given panel and requested element.
+ * @param root {Element|null} - The panel to search within.
+ * @param reqElement {string|function|{hostElement: string, selector: string, shadow: boolean}} - The requested element to resolve.
+ * If it's a string, it will be used as a normal selector.
+ * If it's a function, it will be called with the panel as an argument and should return the target element. Future release.
+ * If it's an object, it should have the following properties:
+ * @param reqElement.hostElement {string} - The selector for the host element.
+ * @param reqElement.selector {string} - The selector for the target element within the host.
+ * @param reqElement.shadow {boolean} - Whether to look inside the shadow DOM of the host element.
+ * @return {*|null}
+ */
+function resolveSelector(root, reqElement) {
+    if (!root) return null;
+
+    if (typeof reqElement === "string") return root.querySelector(reqElement); // previous behaviour for normal selectors
+
+    if (typeof reqElement === "function") return reqElement(root); // in case we decide to pass a function to resolve the selector dynamically for some future feature
+
+    // Otherwise, reqElement is an object with {hostElement: string, selector: string, shadow: boolean} where we want to target some shadow DOM element.
+    const hostElement = root.querySelector(reqElement.hostElement);
+    if (!hostElement) return null;
+
+    const container = reqElement.shadow ? hostElement.shadowRoot : hostElement;
+    return container?.querySelector(reqElement.selector) ?? null;
+}
+
+/**
+ * Checks that the panel exists and every required selector resolves within it.
+ * @param root {Element|null}
+ * @param requiredSelectors {Array} - Same shapes as accepted by resolveSelector.
+ * @return {boolean}
+ */
+function allSelectorsPresent(root, requiredSelectors) {
+    return Boolean(root) && requiredSelectors.every((req) => Boolean(resolveSelector(root, req)));
+}
+
+/**
+ * Clears the active issue and stops waiting for its panel when the Issue Tracker panel is closed.
+ * The SDK can fire several "closed" events out of order (e.g. "unknown", or one for the previous panel after the next
+ * one has already opened), and none when switching from a map update request to an edit suggestion.
+ * So only a close event matching the active issue's type is honoured.
+ * @param {{type: import('wme-sdk-typings').IssueTrackerType|"unknown"}} event
+ */
+function issuePanelClosedHandler({type}) {
+    if (type !== activeIssue?.type) {
+        LOG.debug(`Issue panel closed (${type}) doesn't match the active issue (${activeIssue?.type ?? "none"}); Ignoring.`);
+        return;
+    }
+    LOG.debug(`Issue panel closed (${type}); Resetting active issue.`);
+    activeIssue = null;
+    if (issuePanelObserver) {
+        issuePanelObserver.disconnect();
+        issuePanelObserver = null;
+    }
+}
+
+/**
+ * Sets up the action icons for the issue panel based on the provided ID and type.
+ * @param {import('wme-sdk-typings').IssueTrackerPanelOpenedEvent} event
+ * @param {String} event.id
+ * @param {import('wme-sdk-typings').IssueTrackerType} event.type
+ * @return {Promise<void>}
+ */
+async function setupIssuePanelActionIcons({id, type}) {
+    LOG.info(`Issue panel opened for ${type} (${id} - ${typeof id}). Setting up action icons, if needed.`);
+
+    // Reset requestSent flag
+    requestSent = false;
+
+    /*
+     * Contract for each issue type entry:
+     *   panelSelector, requiredSelectors: where the action icons are injected.
+     *   shouldAddIcons(): whether icons apply to this issue (optional).
+     *   addIcons(panel): injects the icons.
+     *   getSummary(): short, single-line description of the issue, stored in `activeIssue.summary` and shown in requests. May be async. Returns "" if unavailable.
+     */
+    const ISSUE_ICON_CONFIG = {
+        [ISSUE_TYPES.map_update_request]: {
+            panelSelector: ISSUE_PANEL_SELECTORS.map_update_request,
+            requiredSelectors: ['div[class^="controlsContainer"]'],
+            getSummary: async () => {
+                const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+                if (!mur) return "";
+                const description = `${mur.description ? "with" : "w/o"} description`.trim();
+                const details = await wmeSdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({mapUpdateRequestId: Number(id)}).catch(() => null);
+                const commentCount = details?.comments?.length;
+
+                return [
+                    `${getIssueSubtypeL18n(type, mur.updateRequestType)} (${id}) - ${description}`,
+                    commentCount ? `${commentCount} comment${commentCount === 1 ? "" : "s"}` : null,
+                    `reported ${formatTimeAgo(mur.reportedOn)}`,
+                ].filter(Boolean).join(", ");
+            },
+            shouldAddIcons: () => { // We will check if the MUR is open and not editable by the user before adding icons
+                const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+                return Boolean(mur && mur.isOpen && !mur.isEditable);
+            },
+            addIcons: (panel) => {
+                _addMurIcons(panel.querySelector('div[class^="controlsContainer"]'));
+            }
+        },
+        [ISSUE_TYPES.edit_suggestion]: {
+            panelSelector: ISSUE_PANEL_SELECTORS.edit_suggestion,
+            requiredSelectors: ['div[class^="controlsContainer"]'],
+            getSummary: () => {
+                const es = wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+                let editor;
+                if (es && es.modificationData && es.modificationData.createdBy) {
+                    editor = wmeSdk.DataModel.Users.getByUserName({userName: es.modificationData.createdBy});
+                }
+                return es ? `${es.suggestions.length} suggestion${es.suggestions.length === 1 ? "" : "s"}${editor ? ` by ${editor.userName}(${editor.rank + 1})` : ""}` : "";
+            },
+            shouldAddIcons: async () => {
+                // Determine if icons should be added for edit_suggestion
+                // Rule 1: Must be an open ES
+                // Rule 2: Must not be in an editable area for the user
+                // Rule 3: If Rule 2 is false, then check if any of the edits require higher Rank editor to act.
+                const es = wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+                if (!es) return false;
+
+                // Rule 1: Must be an open ES
+                const esIsOpen = [ES_STATUS.open, ES_STATUS.open_and_closed].includes(es.status);
+                LOG.debug(`\tEdit Suggestion status: ${es.status}, isOpen: ${esIsOpen}`);
+                if (!esIsOpen) return false;
+
+                // Pre-emptively add lockRanks to the active issue for later use in getRequiredRank() calls, here and elsewhere.
+                issue.lockRanks = await getEditSuggestionLockRanks(es);
+
+                // Rule 2: Must not be in an editable area for the user
+                const esIsEditable = userEditableAreas.some((uea) => turf.booleanContains(uea.geometry, turf.bboxPolygon(es.bbox)));
+                LOG.debug(`\tEdit Suggestion isEditable: ${esIsEditable}`);
+                if (!esIsEditable) return true;
+
+                // Rule 3: In an editable area, check if acting on any open suggestion requires a higher rank than userRank
+                const requiredRank = getRequiredRank(issue.lockRanks, ACTIONS.es_accept); // ES Rejection will have same rank requirement.
+                LOG.debug(`\tEdit Suggestion requiredRank: ${requiredRank}, userRank: ${userRank}`);
+                return requiredRank > userRank;
+            },
+            addIcons: (panel) => {
+                _addEditSuggestionIcons(panel.querySelector('div[class^="controlsContainer"]'));
+            }
+        }
+        // Add new issue types here only — no other code changes needed
+    };
+
+    const issue = {id, type, summary: "", lockRanks: []};
+    activeIssue = issue;
+    // The summary may need async data (e.g. fetched details); fill it in unless another issue became active meanwhile.
+    Promise.resolve()
+        .then(() => ISSUE_ICON_CONFIG[type]?.getSummary?.())
+        .then((summary) => {
+            issue.summary = summary ?? "";
+        })
+        .catch((e) => LOG.error(`\tError getting summary for ${type} (${id}): ${e}`));
+
+    function _resetIssuePanelContainer(){
+        LOG.debug("Resetting various issue panel containers that we may have created previously...");
+        const $murIconContainerDiv = $(`#${KEYS_IDS.WMESTDMurIconContainer}`);
+        if ($murIconContainerDiv.length > 0) {
+            LOG.debug("\tMUR container found; Removing it.");
+            $murIconContainerDiv.remove();
+        }
+        else {
+            LOG.debug("\tMUR container not found; No need to remove it.");
+        }
+
+        const $esIconContainerDiv = $(`#${KEYS_IDS.WMESTDESIconContainer}`);
+        if ($esIconContainerDiv.length > 0) {
+            LOG.debug("\tES container found; Removing it.");
+            $esIconContainerDiv.remove();
+        }
+        else {
+            LOG.debug("\tES container not found; No need to remove it.");
+        }
+    }
+
+    function _addMurIcons(element){
+        LOG.debug("Adding MUR icons to the Map Update Request issue panel.");
+        const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+        const $controlsContainerDiv = $(element);
+        const $murIconContainerDiv = $controlsContainerDiv.children(`div#${KEYS_IDS.WMESTDMurIconContainer}`);
+        const $solvedIcon = getActionIcon(ACTIONS.mur_solved, "to").data({affectedObject: mur, affectedObjectType: type});
+        const $rejectedIcon = getActionIcon(ACTIONS.mur_rejected, "to").data({affectedObject: mur, affectedObjectType: type});
+
+        // Original controls container is a block element, so we must change it to inline-flex to allow the MUR icons to be displayed inline with the existing controls.
+        $controlsContainerDiv.css({
+            display: 'inline-flex',
+            justifyContent: 'flex-end',
+            alignItems: 'center',
+            gap: '0.5rem',
+        });
+
+        if ($murIconContainerDiv.length === 0) {
+            LOG.debug(`\tMUR container not found; Adding MUR icons directly into the controls container.`);
+            $(`#${KEYS_IDS.WMESTDMurIconContainer}`).remove();
+            const $murContainer = $(`<div id="${KEYS_IDS.WMESTDMurIconContainer}" style="display: inline-flex; justify-content: flex-end; align-items: center; gap: 0.5rem; margin: 0;"></div>`);
+            $murContainer.append($solvedIcon, $rejectedIcon);
+            $controlsContainerDiv.prepend($murContainer);
+        }
+        else {
+            LOG.debug(`\tMUR container found; Adding MUR icons inside the container.`);
+            $murIconContainerDiv.append($solvedIcon, $rejectedIcon);
+        }
+        LOG.debug('\tMUR icons added');
+    }
+
+    function _addEditSuggestionIcons(element){
+        LOG.debug("Adding Edit Suggestion icons to the Edit Suggestion issue panel.");
+        const es = wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+        // ES objects don't have geometry, so add one only if it doesn't exist (in case SDK provides this in future)
+        es.geometry = es.geometry ? es.geometry : turf.bboxPolygon(es.bbox).geometry;
+        const $controlsContainerDiv = $(element);
+        const $esIconContainerDiv = $controlsContainerDiv.children(`div#${KEYS_IDS.WMESTDESIconContainer}`);
+        const $esAcceptIcon = getActionIcon(ACTIONS.es_accept, "to").data({affectedObject: es, affectedObjectType: type});
+        const $esRejectIcon = getActionIcon(ACTIONS.es_reject, "to").data({affectedObject: es, affectedObjectType: type});
+
+        // Original controls container is a block element, so we must change it to inline-flex to allow the MUR icons to be displayed inline with the existing controls.
+        $controlsContainerDiv.css({
+            display: 'inline-flex',
+            justifyContent: 'flex-end',
+            alignItems: 'center',
+            gap: '0.5rem',
+        });
+
+        if ($esIconContainerDiv.length === 0) {
+            LOG.debug(`\tEdit Suggestion container not found; Adding Edit Suggestion icons directly into the controls container.`);
+            $(`#${KEYS_IDS.WMESTDESIconContainer}`).remove();
+            const $esContainer = $(`<div id="${KEYS_IDS.WMESTDESIconContainer}" style="display: inline-flex; justify-content: flex-end; align-items: center; gap: 0.5rem; margin: 0;"></div>`);
+            $esContainer.append($esAcceptIcon, $esRejectIcon);
+            $controlsContainerDiv.prepend($esContainer);
+        }
+        else {
+            LOG.debug(`\tEdit Suggestion container found; Adding Edit Suggestion icons inside the container.`);
+            $esIconContainerDiv.append($esAcceptIcon, $esRejectIcon);
+        }
+        LOG.debug('\tEdit Suggestion icons added');
+    }
+
+    async function setupIssuePanelIcons(issueId, issueType) {
+        // Check if the issue type has a configuration
+        const config = ISSUE_ICON_CONFIG[issueType];
+        if (!config) {
+            LOG.warn(`\tNo icon configuration found for issue type: ${issueType}`);
+            return null;
+        }
+
+        await waitForMapDataLoaded();
+
+        if (!(await config.shouldAddIcons())) {
+            LOG.debug(`\tPre-conditions not met; Skipping adding icons.`);
+            return;
+        }
+
+        const findIssuePanel = () => overlayContainer.querySelector(config.panelSelector);
+
+        // Returns the panel only when it exists and every required selector is present
+        function getReadyPanel() {
+            const panel = findIssuePanel();
+            return allSelectorsPresent(panel, config.requiredSelectors) ? panel : null;
+        }
+
+        async function addIconsTo(panel) {
+            try {
+                _resetIssuePanelContainer();
+                config.addIcons(panel);
+            } catch (e) {
+                LOG.error(`\tError adding icons for ${issueType}: ${e}`);
+            }
+            await setupIconActions();
+        }
+
+        const readyPanel = getReadyPanel();
+        if (readyPanel) {
+            LOG.debug(`\tIssue panel and all required selectors found for ${issueType}.`);
+            await addIconsTo(readyPanel);
+            return;
+        }
+
+        LOG.debug(`\tIssue panel for ${issueType} ${findIssuePanel() ? "found, but required selectors missing" : "not found"}; Setting up MutationObserver.`);
+        issuePanelObserver = new MutationObserver(async (_mutations, observer) => {
+            const panel = getReadyPanel();
+            if (!panel) {
+                LOG.debug(`\tIssue panel/selectors for ${issueType} still not ready; Waiting for next mutation.`);
+                return;
+            }
+            LOG.debug(`\tIssue panel and required selectors found; Disconnecting observer.`);
+            observer.disconnect();
+            issuePanelObserver = null;
+            await addIconsTo(panel);
+        });
+        issuePanelObserver.observe(overlayContainer, {childList: true, subtree: true});
+    }
+
+    // Disconnect existing observer
+    if (issuePanelObserver) {
+        LOG.debug("\tDisconnecting existing issue panel observer before setting up a new one.");
+        issuePanelObserver.disconnect();
+        issuePanelObserver = null;
+    }
+
+    // Get the main overlay container, which would normally always exist.
+    const overlayContainer = document.getElementsByClassName('overlay-container')[0];
+    if (!overlayContainer) {
+        LOG.warn("\tOverlay container not found; Cannot set up issue panel icons.");
+        return null;
+    }
+
+    LOG.debug(`\tParent overlay container exists; Waiting briefly to ensure issue panel is fully rendered before adding icons.`);
+    // Sleep is necessary since the issue panel may not be fully rendered or other scripts may be modifying the DOM. We will wait for 150ms before attempting to add icons.
+    setTimeout(setupIssuePanelIcons, 150, id, type);
+}
+
 async function setupEditPanelActionIcons() {
     LOG.debug("Selection changed, setting up action icons if needed.");
 
@@ -2416,21 +3261,21 @@ async function setupEditPanelActionIcons() {
         [FEATURES.segment]: {
             editorSelector: FEATURE_EDITOR_SELECTORS.segment,
             requiredSelectors: [EDIT_SECTION_SELECTORS.lock_levels, EDIT_SECTION_SELECTORS.closures, EDIT_SECTION_SELECTORS.alt_streets_label],
-            addIcons: (panel) => {
+            addIcons: async (panel) => {
                 _addLockIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
                 _addClosureIcons(panel.querySelector(EDIT_SECTION_SELECTORS.closures));
-                _addPHIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
-                _addCitySeedingIcons(panel.querySelector(EDIT_SECTION_SELECTORS.alt_streets_label));
-                _addShieldsIcons(panel.querySelector(EDIT_SECTION_SELECTORS.alt_streets_label));
+                await _addPHIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
+                await _addCitySeedingIcons(panel.querySelector(EDIT_SECTION_SELECTORS.alt_streets_label));
+                await _addShieldsIcons(panel.querySelector(EDIT_SECTION_SELECTORS.alt_streets_label));
             }
         },
         [FEATURES.map_comment]: {
             editorSelector: FEATURE_EDITOR_SELECTORS.map_comment,
             requiredSelectors: [EDIT_SECTION_SELECTORS.lock_levels, EDIT_SECTION_SELECTORS.map_comment_header,
                 {hostElement: EDIT_SECTION_SELECTORS.map_comment_header, selector: "div.wz-section-header", shadow: true}],
-            addIcons: (panel) => {
+            addIcons: async (panel) => {
                 _addLockIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
-                _addPHIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
+                await _addPHIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
                 _addSatImageryIcons(panel.querySelector(EDIT_SECTION_SELECTORS.map_comment_header));
             }
         },
@@ -2444,13 +3289,14 @@ async function setupEditPanelActionIcons() {
         // Add new features here only — no other code changes needed
     };
 
-    function _resetEditPanelContainer(editPanel){
+    async function _resetEditPanelContainer(editPanel) {
         LOG.debug("Resetting various edit panel containers that we may have created previously...");
         const $lockContainerDiv = $(`#${KEYS_IDS.WMESTDLockContainer}`);
         if ($lockContainerDiv.length > 0) {
             LOG.debug("\tLock container found; Removing it.");
             $lockContainerDiv.remove();
-        } else {
+        }
+        else {
             LOG.debug("\tLock container not found; No need to remove it.");
         }
         // Now add it back in the correct place, after the lock levels section
@@ -2466,7 +3312,8 @@ async function setupEditPanelActionIcons() {
             // Also remove City-Seeding and Shields icons if they are present, since we will re-add them later
             $(`#${KEYS_IDS.WMESTDCitySeeding}`).remove();
             $(`#${KEYS_IDS.WMESTDShields}`).remove();
-        } else {
+        }
+        else {
             LOG.debug(`\tAlt Streets Label container not found; No need to unwrap it.`);
         }
         // Now wrap the alt streets label again; We can only add this if a segment is selected, since we need to check if it has alternate street IDs or not.
@@ -2474,10 +3321,11 @@ async function setupEditPanelActionIcons() {
             LOG.debug(`\tWrapping Alt Streets Label container if it is present? ${$altStreetsLabel.length > 0 ? "Yes" : "No"}.`);
             if ($altStreetsLabel.length > 0 && selectedFeatures.objectType === FEATURES.segment) {
                 let containerStyle = "display: flex; align-items: center; justify-content: flex-end;";
-                if (!$altStreetsLabel.is(':visible') && !getAllAlternateStreets(getSegments(selectedFeatures.ids)).length) { // If the alt streets label is not visible and there are no alternate street IDs, we need to add a negative margin to the container to avoid extra space.
+                if (!$altStreetsLabel.is(':visible') && !getAllAlternateStreets(await getSegments(selectedFeatures.ids)).length) { // If the alt streets label is not visible and there are no alternate street IDs, we need to add a negative margin to the container to avoid extra space.
                     LOG.debug("\tAlt Streets Label is not visible and there are no alternate street IDs; Adding negative margin to the container.");
                     containerStyle += ' margin-bottom: -2rem;';
-                } else {
+                }
+                else {
                     containerStyle += ' margin-bottom: 0.5rem;';
                 }
                 $altStreetsLabel.wrap(`<div id="${KEYS_IDS.WMESTDAltStreetsLabelContainer}" style="${containerStyle}"></div>`);
@@ -2495,18 +3343,23 @@ async function setupEditPanelActionIcons() {
     function _addLockIcons(element) {
         LOG.debug("Adding lock icons to the edit panel");
         const $lockContainerDiv = $(element).siblings(`div#${KEYS_IDS.WMESTDLockContainer}`);
+        const $unlockIcon = getActionIcon(ACTIONS.unlock);
+        const $relockIcon = getActionIcon(ACTIONS.lock);
         if ($lockContainerDiv.length === 0) {
             LOG.debug(`\tLock container not found; Adding lock icons directly after the lock levels section.`);
             $(`#${KEYS_IDS.WMESTDLock}`).remove();
-            $(element).after(`<div id="${KEYS_IDS.WMESTDLock}" style="display: inline-block;"> ${I_UNLOCK} &nbsp; ${I_RELOCK} </div>`);
-        } else {
+            const $lockContainer = $(`<div id="${KEYS_IDS.WMESTDLock}" style="display: inline-block;"></div>`);
+            $lockContainer.append($unlockIcon, '&nbsp;', $relockIcon);
+            $(element).after($lockContainer);
+        }
+        else {
             LOG.debug(`\tLock container found; Adding lock icons inside the container.`);
-            $lockContainerDiv.append(I_UNLOCK, I_RELOCK);
+            $lockContainerDiv.append($unlockIcon, $relockIcon);
         }
         LOG.debug('\tLock icons added');
     }
 
-    function _addPHIcons(element) {
+    async function _addPHIcons(element) {
         LOG.debug("Adding PH icons to the edit panel, next to existing lock icons");
 
         // First get the selected features: Could be a segment, multiple segments or a map comment
@@ -2525,14 +3378,14 @@ async function setupEditPanelActionIcons() {
 
         const $lockContainerDiv = $(element).siblings(`div#${KEYS_IDS.WMESTDLockContainer}`);
         const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDPHazard}" style="display: inline-block;"></div>`);
-        const $hazardIcon = $(I_PH);
-        $hazardIcon.data({"affectedObject": selectedFeatures.objectType === FEATURES.map_comment ? selectedFeature : getSegment(selectedFeatures.ids[0]), "affectedObjectType": selectedFeatures.objectType});
+        const $hazardIcon = getActionIcon(ACTIONS.hazard).data({"affectedObject": selectedFeatures.objectType === FEATURES.map_comment ? selectedFeature : (await getSegment(selectedFeatures.ids[0])), "affectedObjectType": selectedFeatures.objectType});
         if ($lockContainerDiv.length === 0) {
             LOG.debug(`\tLock container not found; Adding PH icons directly after the lock levels section.`);
             $(`#${KEYS_IDS.WMESTDPHazard}`).remove();
             $iconContainer.append($hazardIcon);
             $(element).after($iconContainer);
-        } else {
+        }
+        else {
             LOG.debug(`\tLock container found; Adding PH icons inside the container.`);
             $lockContainerDiv.append($hazardIcon);
         }
@@ -2555,7 +3408,7 @@ async function setupEditPanelActionIcons() {
             $shadowSecHeader.css({backgroundColor: `${rgb2hex(shadowHeaderBG)}00`, pointerEvents: 'none'});
 
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDSatImages}" style="display: flex; align-items: center; justify-content: flex-end; margin-top: -3rem; margin-bottom: 1rem; padding-right: 1rem;"></div>`);
-            $iconContainer.append($(I_SAT_VIEW).data({"affectedObject": mapComment, "affectedObjectType": FEATURES.map_comment}));
+            $iconContainer.append(getActionIcon(ACTIONS.sat_images).data({"affectedObject": mapComment, "affectedObjectType": FEATURES.map_comment}));
             $(element).after($iconContainer);
             LOG.debug('\tSat Imagery icons added');
         } catch (e) {
@@ -2563,7 +3416,7 @@ async function setupEditPanelActionIcons() {
         }
     }
 
-    function _addCitySeedingIcons(element) {
+    async function _addCitySeedingIcons(element) {
         // Don't add City Seeding button, if:
         // more than one segment have been selected, or
         // selected segment has its city set already, or
@@ -2576,7 +3429,7 @@ async function setupEditPanelActionIcons() {
 
         try {
             LOG.debug("Adding City Seeding icons to the edit panel");
-            const segment = getSegment(selectedFeatures.ids[0]);
+            const segment = await getSegment(selectedFeatures.ids[0]);
             const primaryStreet = segment.primaryStreetId ? wmeSdk.DataModel.Streets.getById({streetId: segment.primaryStreetId}) : null;
             const city = primaryStreet && primaryStreet.cityId ? wmeSdk.DataModel.Cities.getById({cityId: primaryStreet.cityId}) : null;
 
@@ -2595,14 +3448,15 @@ async function setupEditPanelActionIcons() {
             const $element = $(element);
             const $altStreetsLabelContainerDiv = $element.parent(`div#${KEYS_IDS.WMESTDAltStreetsLabelContainer}`);
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDCitySeeding}" style="display: inline-block;"></div>`);
-            const $citySeedingIcon = $(I_CITY_SEEDING).data({"affectedObject": segment, "affectedObjectType": FEATURES.segment});
+            const $citySeedingIcon = getActionIcon(ACTIONS.city_seeding).data({"affectedObject": segment, "affectedObjectType": FEATURES.segment});
             let containerStyle = `display: flex; align-items: center; justify-content: flex-end; margin-bottom: ${$element.is(':visible') ? '0.5rem' : '-2rem'};`;
 
             $iconContainer.append($citySeedingIcon);
             if ($altStreetsLabelContainerDiv.length === 0) {
                 LOG.debug(`\tAlt Streets Label container not found; Adding City Seeding icons directly after the alt streets label section, enclosing it in a flex container.`);
                 $element.wrap(`<div id="${KEYS_IDS.WMESTDAltStreetsLabelContainer}" style="${containerStyle}"></div>`).after($iconContainer);
-            } else {
+            }
+            else {
                 LOG.debug(`\tAlt Streets Label container found; Adding City Seeding icons inside the container.`);
                 $altStreetsLabelContainerDiv.append($iconContainer);
             }
@@ -2612,7 +3466,7 @@ async function setupEditPanelActionIcons() {
         }
     }
 
-    function _addShieldsIcons(element) {
+    async function _addShieldsIcons(element) {
         // Don't add Shields button, if:
         // current editor's rank is at or above the required rank for Shields.
         if (userRank >= getRequiredRankForShields()) {
@@ -2622,23 +3476,25 @@ async function setupEditPanelActionIcons() {
         try {
             LOG.debug("Adding Shields icons to the edit panel");
             const $element = $(element);
-            const segment = getSegment(selectedFeatures.ids[0]);
+            const segment = await getSegment(selectedFeatures.ids[0]);
             const $altStreetsLabelContainerDiv = $element.parent(`div#${KEYS_IDS.WMESTDAltStreetsLabelContainer}`);
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDShields}" style="display: inline-block;"></div>`);
-            const $shieldsIcon = $(I_SHIELDS).data({"affectedObject": segment, "affectedObjectType": FEATURES.segment});
+            const $shieldsIcon = getActionIcon(ACTIONS.shields, "to").data({"affectedObject": segment, "affectedObjectType": FEATURES.segment});
             let containerStyle = "display: flex; align-items: center; justify-content: flex-end;";
 
             $iconContainer.append($shieldsIcon);
             if (!$element.is(':visible') && !segment.alternateStreetIds?.length) { // If the alt streets label is not visible and there are no alternate street IDs, we need to add a negative margin to the container to avoid extra space.
                 LOG.debug("\tAlt Streets Label is not visible and there are no alternate street IDs; Adding negative margin to the container.");
                 containerStyle += ' margin-bottom: -2rem;';
-            } else {
+            }
+            else {
                 containerStyle += ' margin-bottom: 0.5rem;';
             }
             if ($altStreetsLabelContainerDiv.length === 0) {
                 LOG.debug(`\tAlt Streets Label container not found; Adding Shields icons directly after the alt streets label section, enclosing it in a flex container.`);
                 $element.wrap(`<div id="${KEYS_IDS.WMESTDAltStreetsLabelContainer}" style="${containerStyle}"></div>`).after($iconContainer);
-            } else {
+            }
+            else {
                 LOG.debug(`\tAlt Streets Label container found; Adding Shields icons inside the container.`);
                 $altStreetsLabelContainerDiv.append($iconContainer);
             }
@@ -2652,7 +3508,9 @@ async function setupEditPanelActionIcons() {
         LOG.debug("Adding closure icons to the edit panel");
         let $clDiv = $(element);
         $(`#${KEYS_IDS.WMESTDClosures}`).remove();
-        $clDiv.before(`<div id="${KEYS_IDS.WMESTDClosures}" style="display: flex; justify-content: flex-start; align-items: center; gap: 1rem; margin-bottom: 0.5rem;"> ${I_CLOSURE} ${I_OPEN} </div>`);
+        const $closureContainer = $(`<div id="${KEYS_IDS.WMESTDClosures}" style="display: flex; justify-content: flex-start; align-items: center; gap: 1rem; margin-bottom: 0.5rem;"></div>`);
+        $closureContainer.append(getActionIcon(ACTIONS.closure, "to add"), getActionIcon(ACTIONS.open, "to"));
+        $clDiv.before($closureContainer);
         $clDiv.height("auto");
         LOG.debug('\tClosure icons added');
     }
@@ -2666,40 +3524,11 @@ async function setupEditPanelActionIcons() {
             return null;
         }
 
-        /**
-         * Resolves a selector for the given edit panel and requested element.
-         * @param editPanel
-         * @param reqElement {string|function|{hostElement: string, selector: string, shadow: boolean}} - The requested element to resolve.
-         * If it's a string, it will be used as a normal selector.
-         * If it's a function, it will be called with the edit panel as an argument and should return the target element. Future release.
-         * If it's an object, it should have the following properties:
-         * @param reqElement.hostElement {string} - The selector for the host element.
-         * @param reqElement.selector {string} - The selector for the target element within the host.
-         * @param reqElement.shadow {boolean} - Whether to look inside the shadow DOM of the host element.
-         * @return {*|null}
-         */
-        function resolveSelector(editPanel, reqElement) {
-            if (typeof reqElement === "string") return editPanel.querySelector(reqElement); // previous behaviour for normal selectors
-
-            if (typeof reqElement === "function") return reqElement(editPanel); // in case we decide to pass a function to resolve the selector dynamically for some future feature
-
-            // Otherwise, reqElement is an object with {hostElement: string, selector: string, shadow: boolean} where we want to target some shadow DOM element.
-            const hostElement = editPanel.querySelector(reqElement.hostElement);
-            if (!hostElement) return null;
-
-            const root = reqElement.shadow ? hostElement.shadowRoot : hostElement;
-            return root?.querySelector(reqElement.selector) ?? null;
-        }
-
-        function allSelectorsPresent() {
-            return config.requiredSelectors.every((req) => Boolean(resolveSelector(editPanel, req)));
-        }
-
-        if (allSelectorsPresent()) {
+        if (allSelectorsPresent(editPanel, config.requiredSelectors)) {
             LOG.debug(`All required selectors found for ${featureType}.`);
             try {
-                _resetEditPanelContainer(editPanel);
-                config.addIcons(editPanel);
+                await _resetEditPanelContainer(editPanel);
+                await config.addIcons(editPanel);
             } catch (e) {
                 LOG.error(`Error adding icons for ${featureType}: ${e}`);
             }
@@ -2711,14 +3540,15 @@ async function setupEditPanelActionIcons() {
         const observeTarget = editPanel.querySelector(config.editorSelector) ?? editPanel;
         editPanelObserver = new MutationObserver(async (_mutations, observer) => {
             LOG.debug(`MutationObserver triggered for ${featureType} edit panel.`);
-            if (allSelectorsPresent()) {
+            if (allSelectorsPresent(editPanel, config.requiredSelectors)) {
                 LOG.debug(`Required selectors found; Disconnecting observer.`);
                 observer.disconnect();
                 editPanelObserver = null;
-                _resetEditPanelContainer(editPanel);
-                config.addIcons(editPanel);
+                await _resetEditPanelContainer(editPanel);
+                await config.addIcons(editPanel);
                 await setupIconActions();
-            } else {
+            }
+            else {
                 LOG.debug(`Required selectors still not found for ${featureType}. Waiting for next mutation.`);
             }
         });
@@ -2756,7 +3586,7 @@ async function setupEditPanelActionIcons() {
 
 async function segmentChangeHandler({affectedObject}) {
     try {
-        const segment = getSegment(affectedObject.objectId);
+        const segment = await getSegment(affectedObject.objectId);
         let $citySeedingContainer = $(`#${KEYS_IDS.WMESTDAltStreetsLabelContainer}`);
 
         function toggleCitySeedingIcons(show) {
@@ -2781,13 +3611,15 @@ async function segmentChangeHandler({affectedObject}) {
         if (segment.alternateStreetIds && segment.alternateStreetIds.length > 0) {
             LOG.debug(`Segment ${segment.id} has alternate street IDs: ${segment.alternateStreetIds}; Show/Hide City Seeding icons.`);
             toggleCitySeedingIcons(!(segment.alternateStreetIds.length > 0));
-        } else if (segment.primaryStreetId) {
+        }
+        else if (segment.primaryStreetId) {
             // If a segment has its primaryStreetId set and the City is not None, we need to remove City Seeding icons.
             const street = wmeSdk.DataModel.Streets.getById({streetId: segment.primaryStreetId});
             const city = wmeSdk.DataModel.Cities.getById({cityId: street.cityId});
             LOG.debug(`Primary street for segment ${segment.id} has empty or 'None' City?: ${city.isEmpty}`);
             toggleCitySeedingIcons(city.isEmpty);
-        } else {
+        }
+        else {
             LOG.debug(`Segment ${segment.id} has no primary street; Show/Hide City Seeding icons.`);
             toggleCitySeedingIcons(true);
         }
@@ -2813,7 +3645,7 @@ async function wmeUndoHandler() {
         return;
     }
 
-    const segment = getSegment(selectedFeatures.ids[0]);
+    const segment = await getSegment(selectedFeatures.ids[0]);
     if (!segment) {
         LOG.warn(`Segment with ID ${selectedFeatures.ids[0]} not found after undo.`);
         return;
@@ -2821,7 +3653,6 @@ async function wmeUndoHandler() {
 
     await segmentChangeHandler({affectedObject: {objectType: FEATURES.segment, objectId: segment.id}});
 }
-
 
 // Initialisation
 function init() {
@@ -2834,15 +3665,18 @@ function init() {
         userRank = wmeSdk.State.getUserInfo().rank + 1; // WME ranks are 0-based, but we normalise it here
         userName = wmeSdk.State.getUserInfo().userName;
         userProfileUrl = wmeSdk.DataModel.Users.getUserProfileLink({userName: userName});
+        userEditableAreas = wmeSdk.State.getUserInfo().editableAreas;
 
         //Loading translations
         localisation()
             .then(injectCss)
             .then(setupActionLocales)
+            .then(setupIssueTypeLocales)
             .then(setupSatImagesLocales)
             .then(loadSettingsTab)
             .then(setupScriptUpdateMonitor)
             .then(showUpdateNotes)
+            .then(setupLocationOverlay)
             .then(() => LOG.info("WME ready event completed successfully"))
             .catch((error) => LOG.error(`Error during WME ready event: ${error}`));
 
@@ -2868,6 +3702,16 @@ function init() {
     wmeSdk.Events.on({
         eventName: "wme-after-undo",
         eventHandler: wmeUndoHandler
+    });
+
+    wmeSdk.Events.on({
+        eventName: "wme-issue-tracker-panel-opened", // Gets triggered for URs, and MPs, and MSs. But NOT for PURs!!
+        eventHandler: setupIssuePanelActionIcons
+    });
+
+    wmeSdk.Events.on({
+        eventName: "wme-issue-tracker-panel-closed",
+        eventHandler: issuePanelClosedHandler
     });
 }
 
