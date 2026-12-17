@@ -2,7 +2,7 @@
 // @name            WME Send to Discord (Reloaded)
 // @namespace       https://greasyfork.org/en/users/1558508-darkest-ways-waze
 // @description     Script to send unlock/closures/Validations requests to Discord
-// @version         2026.12.14.01
+// @version         2026.12.17.02
 // @author          DarkestWays
 // @match           *://*.waze.com/*editor*
 // @exclude         *://*.waze.com/user/editor*
@@ -36,6 +36,7 @@
 /* global SHEETS_API */
 /* global SUPPORTED_LANG */
 /* global COUNTRY_DB */
+/* global COUNTRY_EMOJI_DB */
 /* global COUNTRY_LOCKS_DB */
 /* global STATE_DB */
 /* global LANG_DB */
@@ -132,6 +133,9 @@ const _WHATS_NEW_LIST = { // New in this version
     '2026.12.11.01': "<b>New Feature(s):</b><ul><li>Automatically selects best Discord Country/State channel for current location, falling back to user's selection in Settings</li></ul>",
     '2026.12.12.01': "<b>New Feature(s):</b><ul><li>Requests for accepting/rejecting URs can now be made too (if it is outside the editor's Editable Area)</li></ul>",
     '2026.12.14.01': "<b>New Feature(s):</b><ul><li>Requests for accepting/rejecting ESs can now be made (if an ES is outside the editor's Editable Area or requires a higher ranked Editor)</li></ul>",
+    '2026.12.16.01': "<b>Change(s):</b><ul><li>Handle House Numbers in ESs when computing required editor rank</li></ul>",
+    '2026.12.17.01': "<b>New Feature(s):</b><ul><li>Add an emoji picker for inserting emojis into Discord messages</li></ul><b>Change(s):</b><ul><li>Fix auto-zooming issues with UR actions</li></ul>",
+    '2026.12.17.02': "<b>New Feature(s):</b><ul><li>Custom Discord server emojis are now rendered in preview and sent to the server</li></ul>"
 };
 
 // Var declaration
@@ -219,6 +223,9 @@ const ACTIONS = {
     es_reject: "ES-Reject", // Edit Suggestion Rejected
 };
 const ACTION_LOCALES = {};
+/**
+ * @type {Object.<string, import('wme-sdk-typings').ZoomLevel>}
+ */
 const ACTION_MIN_ZOOM = {
     [FEATURES.venue]: 17,  // Minimum zoom level for venues should be 17
     [ACTIONS.hazard]: 20, // Better visibility for hazards at zoom level 20
@@ -226,8 +233,18 @@ const ACTION_MIN_ZOOM = {
     [ACTIONS.city_seeding]: 16, // Street Segments can only be selected at zoom level 16 or higher
     [ACTIONS.shields]: 16, // Street Segments can only be selected at zoom level 16 or higher
 };
-/*
+/**
+ * @type {Object.<string, import('wme-sdk-typings').ZoomLevel>}
+ */
+const ACTION_MAX_ZOOM = {
+    [ACTIONS.es_accept]: 17, // Better visibility of objects on map
+    [ACTIONS.es_reject]: 17, // Better visibility of objects on map
+    [ACTIONS.mur_solved]: 17, // Better visibility of objects on map
+    [ACTIONS.mur_rejected]: 17, // Better visibility of objects on map
+};
+/**
  * Minimum editor rank (0-based; L1 = 0) required to act on a request, per action.
+ * @type {Object.<string, import('wme-sdk-typings').UserRank>}
  */
 const ACTION_MIN_RANK = {
     [ACTIONS.closure]: 2,
@@ -406,7 +423,7 @@ let autoSelectServer = localStorage.getItem(KEYS_IDS.WMESTDAutoSelectServer) ===
 let wmeSdk = null;
 let editPanelObserver = null;
 let issuePanelObserver = null;
-/** @type {{id: (string|number), type: import('wme-sdk-typings').IssueTrackerType, summary: string, lockRanks: Number[]} | null} The Issue Tracker item whose panel was opened last. */
+/** @type {{id: (string|number), type: import('wme-sdk-typings').IssueTrackerType, summary: string, lockRanks: import('wme-sdk-typings').UserRank[]} | null} The Issue Tracker item whose panel was opened last. */
 let activeIssue = null;
 // 0-indexed rank of the user, -1 if not logged in (UserRank from WME is only 1-6)
 let userRank = -1;
@@ -430,6 +447,22 @@ let translationsInfo = []
 
 const wmeGETparams = new URLSearchParams(document.location.search.substring(1));
 const wmeStdTo = wmeGETparams.get('wmestdto')
+
+const UNICODE_EMOJI_URL = "https://cdn.jsdelivr.net/npm/unicode-emoji-json@0.6.0/data-by-group.json";
+const EMOJI_GROUP_ICONS = {
+    "Smileys & Emotion": "😀", // Unicode character here which may not display in some editors
+    "People & Body": "👋", // Unicode character here which may not display in some editors
+    "Animals & Nature": "🐻", // Unicode character here which may not display in some editors
+    "Food & Drink": "🍔", // Unicode character here which may not display in some editors
+    "Travel & Places": "🚗", // Unicode character here which may not display in some editors
+    "Activities": "⚽", // Unicode character here which may not display in some editors
+    "Objects": "💡", // Unicode character here which may not display in some editors
+    "Symbols": "🔣", // Unicode character here which may not display in some editors
+    "Flags": "🏁", // Unicode character here which may not display in some editors
+};
+let cachedEmojiGroups = null;
+let customDiscordParser = null;
+let customDiscordHtmlOutput = null;
 
 // Whether a request for currently selected objects has been sent to Discord; This gets reset when the selection changes (via mutation observer)
 let requestSent= false;
@@ -518,7 +551,12 @@ function sanitiseString(str) {
         .replace(urlRegex, (_, url) => `<${encodeURI(url)}>`); // wrap every remaining encoded URL once
 }
 
-//Make HTTP Requests via Tampermonkey GM_xmlhttpRequest
+/**
+ * Makes an HTTP request using GM_xmlhttpRequest and returns a Promise that resolves with the parsed JSON response.
+ * @param {string} type HTTP Method (e.g., 'GET', 'POST')
+ * @param {string} url
+ * @return {Promise<string>}
+ */
 function makeHTTPRequest(type, url) {
     return new Promise((resolve, reject) => {
         GM_xmlhttpRequest({
@@ -532,6 +570,115 @@ function makeHTTPRequest(type, url) {
                 reject(error);
             }
         });
+    });
+}
+
+/**
+ * Escapes special HTML characters for safe attribute/text interpolation.
+ * @param {string} str
+ * @returns {string}
+ */
+function escapeHtmlAttr(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+}
+
+/**
+ * Inserts text into a <textarea> or <input> at its current cursor/selection and triggers the input event.
+ * @param {HTMLTextAreaElement|HTMLInputElement|null} inputEl
+ * @param {string} text
+ */
+function insertTextAtCursor(inputEl, text) {
+    if (!inputEl) return;
+    const start = inputEl.selectionStart ?? inputEl.value.length;
+    const end = inputEl.selectionEnd ?? inputEl.value.length;
+    inputEl.setRangeText(text, start, end, "end");
+    inputEl.focus();
+    $(inputEl).trigger("input");
+}
+
+/**
+ * Returns the custom server emoji map for a given country code.
+ * @param {string|undefined} countryCode
+ * @returns {Object<string, {code: string, icon: string}>}
+ */
+function getServerEmojiMap(countryCode) {
+    if (!countryCode || typeof COUNTRY_EMOJI_DB === "undefined" || !COUNTRY_EMOJI_DB[countryCode]) return {};
+    return COUNTRY_EMOJI_DB[countryCode];
+}
+
+/**
+ * Renders Discord markdown to HTML using discordMarkdown while resolving `:emoji_key:` server emojis to inline `<img>` tags.
+ * @param {string} source
+ * @param {string|undefined} countryCode
+ * @param {Object} [options]
+ * @returns {string}
+ */
+function renderDiscordMarkdown(source, countryCode, options = {}) {
+    const serverEmojiMap = getServerEmojiMap(countryCode);
+    if (!customDiscordParser || !customDiscordHtmlOutput) {
+        if (discordMarkdown?.rulesDefault && discordMarkdown?.rulesEmbed && discordMarkdown?.markdownEngine && discordMarkdown?.htmlTag) {
+            const customRules = Object.assign({}, discordMarkdown.rulesDefault, discordMarkdown.rulesEmbed, {
+                serverEmoji: {
+                    order: discordMarkdown.rulesDefault.discordEmoji.order,
+                    match: (src, state) => {
+                        const match = /^:([A-Za-z0-9_~-]+):/.exec(src);
+                        if (!match) return null;
+                        const map = state.discordCallback?.serverEmojiMap;
+                        return map && Object.hasOwn(map, match[1]) ? match : null;
+                    },
+                    parse: (capture, _parse, state) => ({
+                        key: capture[1],
+                        icon: state.discordCallback.serverEmojiMap[capture[1]].icon,
+                    }),
+                    html: (node, _output, state) => discordMarkdown.htmlTag("img", "", {
+                        class: "d-emoji wmestd-d-emoji",
+                        src: node.icon,
+                        alt: `:${node.key}:`,
+                        title: `:${node.key}:`,
+                    }, false, state),
+                },
+            });
+            customDiscordParser = discordMarkdown.markdownEngine.parserFor(customRules);
+            customDiscordHtmlOutput = discordMarkdown.markdownEngine.outputFor(customRules, "html");
+        }
+        else {
+            return discordMarkdown.toHTML(source, options);
+        }
+    }
+
+    return discordMarkdown.toHTML(
+        source,
+        {
+            ...options,
+            discordCallback: {
+                ...(options.discordCallback || {}),
+                serverEmojiMap,
+            },
+        },
+        customDiscordParser,
+        customDiscordHtmlOutput
+    );
+}
+
+/**
+ * Replaces `:emoji_key:` tokens with their Discord `<:name:id>` codes from `COUNTRY_EMOJI_DB`,
+ * leaving code blocks, inline code, and angle-bracketed URLs untouched.
+ * @param {string} text
+ * @param {string|undefined} countryCode
+ * @returns {string}
+ */
+function replaceServerEmojisWithCodes(text, countryCode) {
+    if (typeof text !== "string" || !text) return text;
+    const emojiMap = getServerEmojiMap(countryCode);
+    if (!Object.keys(emojiMap).length) return text;
+
+    return text.replace(/(```[\s\S]*?```|`[^`]+`|<https?:\/\/[^>]+>)|:([A-Za-z0-9_~-]+):/g, (fullMatch, ignored, key) => {
+        if (ignored) return fullMatch;
+        return Object.hasOwn(emojiMap, key) && emojiMap[key]?.code ? emojiMap[key].code : fullMatch;
     });
 }
 
@@ -661,6 +808,27 @@ async function localisation () {
     LOG.info("Localisations loaded correctly");
 }
 
+/**
+ * Lazily fetches and caches standard Unicode emoji groups (excluding bare skin-tone/hair modifiers).
+ * @returns {Promise<{name: string, emojis: {emoji: string, name: string, slug: string}[]}[]>}
+ */
+async function getStandardEmojiGroups() {
+    if (cachedEmojiGroups) return cachedEmojiGroups;
+    LOG.debug("Fetching standard emojis from Unicode Emoji JSON...");
+    try {
+        const raw = await makeHTTPRequest("GET", UNICODE_EMOJI_URL);
+        const groups = Array.isArray(raw)
+            ? raw
+            : Object.entries(raw).map(([name, emojis]) => ({name, emojis}));
+        cachedEmojiGroups = groups.filter((group) => group.name !== "Component");
+        LOG.info(`Loaded ${cachedEmojiGroups.length} standard emoji groups from Unicode Emoji JSON.`);
+    } catch (e) {
+        LOG.error(`Failed to load standard emojis: ${e}`);
+        cachedEmojiGroups = [];
+    }
+    return cachedEmojiGroups;
+}
+
 // Injects custom CSS into the page for styling the closure icon
 async function injectCss() {
     const css = [
@@ -699,6 +867,75 @@ async function injectCss() {
             text-transform: uppercase;
             vertical-align: top;
         }`,
+        '.wmestd-input-with-emoji { position: relative; display: flex; align-items: flex-start; gap: 6px; }',
+        `.wmestd-emoji-btn {
+            flex: 0 0 auto;
+            height: 2.25rem;
+            width: 2.25rem;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            background: var(--background_variant, #fff);
+            color: var(--content_p1, #333);
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.15rem;
+        }`,
+        '.wmestd-emoji-btn:hover, .wmestd-emoji-btn[aria-expanded="true"] { border-color: var(--primary, #4f8cc2); color: var(--primary, #4f8cc2); }',
+        `.wmestd-emoji-popover {
+            position: absolute;
+            top: calc(2.25rem + 4px);
+            right: 0;
+            z-index: 1000;
+            width: clamp(50%, 15vw, 80vw);
+            padding: 8px;
+            border-radius: 8px;
+            border: 1px solid #bbb;
+            background: var(--background_default, #fff);
+            color: var(--content_p1, #000);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+        }`,
+        '.wmestd-emoji-tabs { display: flex; gap: 4px; overflow-x: auto; padding: 6px 0; border-bottom: 1px solid #ddd; }',
+        `.wmestd-emoji-tab {
+            border: none;
+            background: transparent;
+            border-radius: 4px;
+            padding: 4px 6px;
+            cursor: pointer;
+            font-size: 1rem;
+            opacity: 0.65;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex: 0 0 auto;
+        }`,
+        '.wmestd-emoji-tab:hover, .wmestd-emoji-tab[aria-selected="true"] { opacity: 1; background: var(--background_variant, #ddd); }',
+        `.wmestd-emoji-grid {
+            display: grid;
+            grid-template-columns: repeat(8, 1fr);
+            gap: 4px;
+            max-height: 200px;
+            overflow-y: auto;
+            padding-top: 6px;
+        }`,
+        `.wmestd-emoji-item {
+            border: none;
+            background: transparent;
+            border-radius: 4px;
+            padding: 4px;
+            width: 32px;
+            height: 32px;
+            cursor: pointer;
+            font-size: 1.25rem;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }`,
+        '.wmestd-emoji-item:hover { background: var(--background_variant, #ddd); }',
+        '.wmestd-emoji-item img, .wmestd-emoji-tab img { width: 22px; height: 22px; object-fit: contain; }',
+        '.wmestd-emoji-status { grid-column: 1 / -1; text-align: center; padding: 12px 4px; font-size: 0.85rem; color: var(--disabled_text, #888); }',
+        '.wmestd-d-emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align: -0.3em; }',
     ].join(' ');
     $(`<link id="wmestd-fa-all" rel="stylesheet" href="https://wazetoolsau.com/assets/css/fa-all.min.css" integrity="sha384-qrALq7+6jBOZIQsNnT6xGkMDru64qD6uTlDra39xrt2SoXl4pO3FX6Roz/RpR/BS" crossorigin="anonymous">`).appendTo('head');
     $(`<style id="wmestd-styles">${css}</style>`).appendTo('head');
@@ -1477,7 +1714,7 @@ function isSuggestionOpen(suggestion) {
 
 /**
  * Resolves 0-based lock rank(s) for a single SuggestionEntityEdit from the WME DataModel.
- * @param {{actionType: string, objectType: string, objectId: string|number|null}} edit
+ * @param {import('wme-sdk-typings').SuggestionEntityEdit} edit
  * @returns {number[]}
  */
 async function getEntityEditLockRanks({objectType, objectId}) {
@@ -1499,6 +1736,14 @@ async function getEntityEditLockRanks({objectType, objectId}) {
                 LOG.debug('Streets do not have a lock rank, hence we cannot determine a lock rank for this object type. Returning an empty array.');
                 break;
             }
+            case "houseNumber": {
+                LOG.debug(`HouseNumbers do not have a lock rank, retrieving lock rank for associated segment.`);
+                // For HouseNumbers, objectId is of the form `<segment_id>/<house_number>`
+                const segmentId = Number(String(objectId).split('/')[0]);
+                const seg = await getSegment(segmentId);
+                seg ? computedRanks.add(segRank(seg)) : LOG.debug(`Segment ${segmentId} not found for HouseNumber ${objectId}`);
+                break;
+            }
             case "node": {
                 const node = wmeSdk.DataModel.Nodes.getById({nodeId: Number(objectId)});
                 node ? (await getSegments(node.connectedSegmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`Node ${objectId} not found`);
@@ -1507,9 +1752,9 @@ async function getEntityEditLockRanks({objectType, objectId}) {
             case "nodeConnection":
             case "pathConnection":
             case "junctionConnection": {
-                // It seems like the objectId contains a superflous '/' in the middle, so we need to remove it
+                // It seems like the objectId contains a superfluous '/' in the middle, so we need to remove it
                 const turnId = String(objectId).replace('/', '');
-                let turn = wmeSdk.DataModel.Turns.getById({turnId}); // Data may not exist in the DataModel, so we may have to issue a refresh
+                let turn = wmeSdk.DataModel.Turns.getById({turnId}); // Data may not exist in the DataModel, and calling refresh doesn't seem to work.
                 if (turn) {
                     (await getSegments([turn.fromSegmentId, turn.toSegmentId, ...(turn.segmentPath ?? [])])).forEach(seg => computedRanks.add(segRank(seg)));
                 }
@@ -1601,6 +1846,7 @@ async function getEditSuggestionLockRanks(es) {
         lockRanks.add(editorRank);
         LOG.debug(`\tEditSuggestion ${es.id} is from WME by ${es.modificationData?.createdBy} (${editorRank});`);
     }
+    /** @type import('wme-sdk-typings').SuggestionEntityEdit[] */
     const edits = es.suggestions
         .filter(isSuggestionOpen)
         .flatMap((suggestion) => suggestion.edits ?? []);
@@ -1692,9 +1938,9 @@ function getSuggestedLockLevel(segments) {
 
 /**
  * Required editor rank (1-indexed, L1-L6) who could act on this request.
- * @param {number[]} lockRanks 0-based lock ranks of the selected features.
+ * @param {import('wme-sdk-typings').UserRank[]} lockRanks 0-based lock ranks of the selected features.
  * @param {string} iconAction ACTIONS enum value.
- * @returns {number}
+ * @returns {number} 1-indexed rank (L1-L6) of the lowest rank editor who could act on this request.
  */
 function getRequiredRank(lockRanks, iconAction) {
     return Math.max(Math.max(...lockRanks, 0), ACTION_MIN_RANK[iconAction] ?? 0) + 1; // Normalised index to 1-indexed for display purposes (L1-L6)
@@ -1726,7 +1972,7 @@ function buildSelectionText({count, typeL10n, name}) {
  * Describes what a request is about: the open Issue Tracker item for issue actions, or the selected map features otherwise.
  * Called from {@link constructRequest()}.
  * @param {string} iconAction ACTIONS enum value.
- * @returns {{kind: "issue"|"feature", text: string, address: (object|null), lockRanks: number[], segments: import('wme-sdk-typings').Segment[], hasUnsavedChanges: boolean} | null} `null` if there is nothing supported to act on.
+ * @returns {{kind: "issue"|"feature", text: string, address: (object|null), lockRanks: import('wme-sdk-typings').UserRank[], segments: import('wme-sdk-typings').Segment[], hasUnsavedChanges: boolean} | null} `null` if there is nothing supported to act on.
  */
 async function getSelectionContext(iconAction) {
     const issueType = ISSUE_ACTION_TYPES[iconAction];
@@ -1824,16 +2070,17 @@ function getDestinationServer() {
         metadata: {
             serverKey: LS.get(KEYS_IDS.WMESTDServer),
             serverName: [neededParams.WMESTDCountry, neededParams.WMESTDState].filter(Boolean).join('/'),
+            countryCode: LS.get(KEYS_IDS.WMESTDCountry),
             countryName: neededParams.WMESTDCountry,
             stateName: neededParams.WMESTDState,
         },
     };
-    let serverConfigForLocation, serverName, serverKey, countryName, stateName;
+    let serverConfigForLocation, serverName, serverKey, countryCode, countryName, stateName;
 
     if (autoSelectServer && wmeSdk.Map.getZoomLevel() > 11) {
         ({stateName, countryName} = getLocationNames());
         // Reverse lookup country name from COUNTRY_DB and state name from STATE_DB to find their codes for comparison with the server config.
-        const countryCode = Object.keys(COUNTRY_DB).find(key => COUNTRY_DB[key] === countryName);
+        countryCode = Object.keys(COUNTRY_DB).find(key => COUNTRY_DB[key] === countryName);
         const stateCode = countryCode ? Object.keys(STATE_DB[countryCode] || {}).find(key => STATE_DB[countryCode][key] === stateName) || "ns" : undefined; // Default to "ns" if no state is found for the country
         const langCode = "en"; // Default to English; We aren't using LANG_DB currently
         serverName = [countryName, stateName].filter(Boolean).join('/');
@@ -1841,7 +2088,7 @@ function getDestinationServer() {
         serverConfigForLocation = SERVER_DB[serverKey];
     }
 
-    return serverConfigForLocation ? {...serverConfigForLocation, metadata: {serverKey, serverName, countryName, stateName}} : currentSelectedServerConfig;
+    return serverConfigForLocation ? {...serverConfigForLocation, metadata: {serverKey, serverName, countryCode, countryName, stateName}} : currentSelectedServerConfig;
 }
 
 // Creates the modal HTML for the request form
@@ -1866,12 +2113,27 @@ function getRequestModalHtml() {
         <div id="wme-reason-and-details-row" style="border:1px solid #ddd; border-radius:6px; padding:10px; margin-bottom:10px;">
             <div id="wmestd-reason-row" style="margin-bottom:10px;">
                 <label for="wmestd-reason"><strong>${translationsInfo[1]} *</strong></label>
-                <textarea id="wmestd-reason" rows="3" style="width:100%; resize:vertical;" placeholder="${translationsInfo[2]}"></textarea>
+                <div class="wmestd-input-with-emoji">
+                    <textarea id="wmestd-reason" rows="3" style="flex:1; width:100%; resize:vertical;" placeholder="${translationsInfo[2]}"></textarea>
+                    <button type="button" class="wmestd-emoji-btn" data-target="wmestd-reason" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false">
+                        <i class="fa far fa-face-smile"></i>
+                    </button>
+                    <div id="wmestd-emoji-popover" class="wmestd-emoji-popover" hidden>
+                        <input id="wmestd-emoji-search" type="search" class="form-control" placeholder="Search emojis..." autocomplete="off" />
+                        <div id="wmestd-emoji-tabs" class="wmestd-emoji-tabs" role="tablist"></div>
+                        <div id="wmestd-emoji-grid" class="wmestd-emoji-grid"></div>
+                    </div>
+                </div>
             </div>
 
             <div id="wmestd-details-row" style="margin-bottom:10px;">
                 <label for="wmestd-details"><strong>${translationsInfo[7]}</strong></label>
-                <textarea id="wmestd-details" rows="3" style="width:100%; resize:vertical;" placeholder="${translationsInfo[61]}"></textarea>
+                <div class="wmestd-input-with-emoji">
+                    <textarea id="wmestd-details" rows="3" style="flex:1; width:100%; resize:vertical;" placeholder="${translationsInfo[61]}"></textarea>
+                    <button type="button" class="wmestd-emoji-btn" data-target="wmestd-details" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false">
+                        <i class="fa far fa-face-smile"></i>
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -1985,8 +2247,8 @@ function getRequestModalHtml() {
  * @param {string} context.locationDetails.state The state name for the request.
  * @param {string} context.locationDetails.country The country name for the request.
  * @param {string} context.locationDetails.formatted The formatted location string for the request.
- * @param {number} context.suggestedLockLevel The suggested lock level for lock/unlock requests.
- * @param {number} context.requiredRank The required rank for the request.
+ * @param {import('wme-sdk-typings').UserRank} context.suggestedLockLevel The suggested lock level for lock/unlock requests.
+ * @param {import('wme-sdk-typings').UserRank} context.requiredRank The required rank for the request.
  * @param {string} context.iconActionLocale The localized string for the action type (e.g., "Lock", "Unlock").
  * @param {Function} context.basePreviewBuilder A function that builds the preview text for the request based on the collected data.
  * @returns {Promise<{cancelled: boolean, dismissed: (boolean|undefined), reason: string, details: string, isLockType: boolean, isClosureType: boolean, isCitySeedingType: boolean, lockLevel: number|null, closureStart: string|null, closureEnd: string|null, closureDirection: string|null, mapNoteConfirmed: boolean, requestedPHType: string|null, citySeedingName: string|null, satImagesFreshness: string|null, satImagesCity: string|null }>} A Promise that resolves with the collected request details.
@@ -2027,6 +2289,10 @@ function collectRequestViaModal(iconAction, context) {
         const $errorList = $("#wmestd-errors-list");
         const $debugLabel = $("#wmestd-modal-debug-label");
         const $sendBtn = $("#wmestd-send-btn");
+        const $emojiPopover = $("#wmestd-emoji-popover");
+        const $emojiSearch = $("#wmestd-emoji-search");
+        const $emojiTabs = $("#wmestd-emoji-tabs");
+        const $emojiGrid = $("#wmestd-emoji-grid");
         const wzCheckableChipSelector = "wz-checkable-chip";
         const isLockType = [ACTIONS.lock, ACTIONS.unlock].includes(iconAction);
         const isClosureType = [ACTIONS.closure, ACTIONS.open].includes(iconAction);
@@ -2039,6 +2305,85 @@ function collectRequestViaModal(iconAction, context) {
             [ACTIONS.sat_images]: destinationServer[SERVERS.discord][`channel_${CHANNELS.sat_images}`]
         }[iconAction];
         const serverName = channelNameOverride ? [destinationServer.metadata.countryName, channelNameOverride].join('/') : destinationServer.metadata.serverName;
+        const countryCode = destinationServer.metadata.countryCode;
+        const serverEmojis = Object.entries(getServerEmojiMap(countryCode)).map(([key, val]) => ({
+            insert: `:${key}:`,
+            search: key.toLowerCase(),
+            title: `:${key}:`,
+            icon: val.icon,
+        }));
+
+        let emojiCategories = [];
+        let renderedEmojiItems = [];
+        let activeCategoryIdx = 0;
+        let activeEmojiInputId = null;
+
+        function closeEmojiPopover() {
+            $emojiPopover.prop("hidden", true);
+            $modal.find(".wmestd-emoji-btn").attr("aria-expanded", "false");
+            activeEmojiInputId = null;
+        }
+
+        function renderEmojiItems(items, emptyMessage = "No matching emojis") {
+            renderedEmojiItems = items;
+            const html = items.length
+                ? items.map((item, idx) => {
+                    const safeTitle = escapeHtmlAttr(item.title);
+                    return `<button type="button" class="wmestd-emoji-item" data-item-idx="${idx}" title="${safeTitle}">${item.icon ? `<img src="${escapeHtmlAttr(item.icon)}" alt="${safeTitle}" />` : item.insert}</button>`;
+                }).join("")
+                : `<div class="wmestd-emoji-status">${escapeHtmlAttr(emptyMessage)}</div>`;
+            $emojiGrid[0].innerHTML = TRUSTED_TYPE_POLICY.createHTML(html);
+        }
+
+        function renderEmojiTabs() {
+            const html = emojiCategories.map((cat, idx) => {
+                const safeName = escapeHtmlAttr(cat.name);
+                return `<button type="button" role="tab" class="wmestd-emoji-tab" data-idx="${idx}" title="${safeName}" aria-selected="${idx === activeCategoryIdx}">${cat.tabHtml}</button>`;
+            }).join("");
+            $emojiTabs[0].innerHTML = TRUSTED_TYPE_POLICY.createHTML(html);
+        }
+
+        async function openEmojiPopover($triggerBtn) {
+            const targetId = $triggerBtn.attr("data-target");
+            if (!targetId) return;
+
+            activeEmojiInputId = targetId;
+            $triggerBtn.closest(".wmestd-input-with-emoji").append($emojiPopover);
+            $modal.find(".wmestd-emoji-btn").attr("aria-expanded", "false");
+            $triggerBtn.attr("aria-expanded", "true");
+            $emojiSearch.val("");
+            $emojiTabs.show();
+            $emojiPopover.prop("hidden", false);
+
+            if (!cachedEmojiGroups) {
+                $emojiTabs[0].innerHTML = TRUSTED_TYPE_POLICY.createHTML("");
+                renderEmojiItems(serverEmojis, "Loading emojis...");
+            }
+
+            const standardGroups = await getStandardEmojiGroups();
+            if ($emojiPopover.prop("hidden") || activeEmojiInputId !== targetId) return;
+
+            emojiCategories = [
+                ...(serverEmojis.length ? [{
+                    name: `${destinationServer.metadata.countryName || countryCode} Discord Emojis`,
+                    tabHtml: `<img src="${ICON_SRC.discord.src}" alt="Server" />`,
+                    items: serverEmojis,
+                }] : []),
+                ...standardGroups.map((group) => ({
+                    name: group.name,
+                    tabHtml: EMOJI_GROUP_ICONS[group.name] || "🙂",
+                    items: group.emojis.map((emojiObj) => ({
+                        insert: emojiObj.emoji,
+                        search: `${emojiObj.name} ${emojiObj.slug}`.toLowerCase(),
+                        title: `${emojiObj.name} (:${emojiObj.slug}:)`,
+                        icon: null,
+                    })),
+                })),
+            ];
+            activeCategoryIdx = 0;
+            renderEmojiTabs();
+            renderEmojiItems(emojiCategories[0]?.items ?? []);
+        }
 
         let skipLockLevelValidation = false;
 
@@ -2063,6 +2408,9 @@ function collectRequestViaModal(iconAction, context) {
             $chip.attr("checked", "").attr("selected", "").attr("aria-checked", "true");
         }
 
+        /**
+         * @return {import('wme-sdk-typings').UserRank}
+         */
         function getSelectedLockLevelValue() {
             const $selectedChip = getLockLevelChips().filter(`${wzCheckableChipSelector}[checked], ${wzCheckableChipSelector}[selected], ${wzCheckableChipSelector}[aria-checked="true"]`).first();
             const value = Number.parseInt($selectedChip.attr("value") || "", 10);
@@ -2261,6 +2609,7 @@ function collectRequestViaModal(iconAction, context) {
         $sendBtn.toggleClass(["btn-primary", "btn-success"], !DEBUG);
 
         clearModalErrors();
+        closeEmojiPopover();
 
         if (isLockType) {
             $lockRow.show();
@@ -2367,10 +2716,63 @@ function collectRequestViaModal(iconAction, context) {
         }
 
         // Set up event handlers for modal inputs and buttons; TODO: Move validation logic to a separate function, possibly outside of the modal
-        $modal.off("input change click keydown");
-        $modal.on("input change", "input, textarea, select", () => {
+        $modal.off("input change click keydown mousedown");
+        $modal.on("input change", "input:not(#wmestd-emoji-search), textarea, select", () => {
             clearModalErrors();
             scheduleBuildPreview();
+        });
+        $modal.on("mousedown", ".wmestd-emoji-btn, .wmestd-emoji-item, .wmestd-emoji-tab", (e) => {
+            e.preventDefault();
+        });
+        $modal.on("click", ".wmestd-emoji-btn", async (e) => {
+            const $btn = $(e.currentTarget);
+            const targetId = $btn.attr("data-target");
+            if (!$emojiPopover.prop("hidden") && activeEmojiInputId === targetId) {
+                closeEmojiPopover();
+            }
+            else {
+                await openEmojiPopover($btn);
+            }
+        });
+        $modal.on("click", ".wmestd-emoji-tab", (e) => {
+            activeCategoryIdx = Number(e.currentTarget.dataset.idx);
+            $emojiSearch.val("");
+            renderEmojiTabs();
+            renderEmojiItems(emojiCategories[activeCategoryIdx]?.items ?? []);
+        });
+        $modal.on("input", "#wmestd-emoji-search", (e) => {
+            const query = e.currentTarget.value.trim().toLowerCase().replace(/^:|:$/g, "");
+            if (!query) {
+                $emojiTabs.show();
+                renderEmojiItems(emojiCategories[activeCategoryIdx]?.items ?? []);
+                return;
+            }
+            $emojiTabs.hide();
+            const matches = emojiCategories.flatMap((cat) => cat.items).filter((item) => item.search.includes(query));
+            renderEmojiItems(matches);
+        });
+        $modal.on("click", ".wmestd-emoji-item", (e) => {
+            const item = renderedEmojiItems[Number(e.currentTarget.dataset.itemIdx)];
+            const targetInput = activeEmojiInputId ? document.getElementById(activeEmojiInputId) : null;
+            if (item && targetInput) {
+                insertTextAtCursor(targetInput, ` ${item.insert}`);
+            }
+            // closeEmojiPopover(); // This was commented out to allow multiple emoji insertions without reopening the popover each time. It was annoying to be not able to insert multiple, for instance for LG icons.
+        });
+        $modal.on("mousedown", (e) => {
+            if (!$emojiPopover.prop("hidden") && !$(e.target).closest("#wmestd-emoji-popover, .wmestd-emoji-btn").length) {
+                closeEmojiPopover();
+            }
+        });
+        $modal.on("keydown", (e) => {
+            if (e.key === "Escape" && !$emojiPopover.prop("hidden")) {
+                e.stopPropagation();
+                const targetId = activeEmojiInputId;
+                closeEmojiPopover();
+                if (targetId) {
+                    document.getElementById(targetId)?.focus();
+                }
+            }
         });
         $modal.on("click", "#wmestd-lock-level wz-checkable-chip", (event) => {
             selectLockLevelChip($(event.currentTarget));
@@ -2394,12 +2796,14 @@ function collectRequestViaModal(iconAction, context) {
             scheduleBuildPreview();
         });
         $modal.on("click", "#wmestd-cancel-btn, .wmestd-modal-backdrop", () => {
+            closeEmojiPopover();
             clearModalErrors();
             $modal.hide();
             resolve({cancelled: true});
         });
         $modal.on("click", "#wmestd-close-btn", () => {
             // Unlike Cancel, dismissing the modal doesn't warn that nothing was sent.
+            closeEmojiPopover();
             clearModalErrors();
             $modal.hide();
             resolve({cancelled: true, dismissed: true});
@@ -2479,6 +2883,7 @@ function collectRequestViaModal(iconAction, context) {
                 return;
             }
 
+            closeEmojiPopover();
             clearModalErrors();
             $modal.hide();
             resolve({
@@ -2643,11 +3048,11 @@ async function constructRequest(iconAction) {
                     </div>
                     <div style="flex:1; margin-top: -0.35rem;">
                         <div class="wmestd-inline-flex-centered">
-                            ${discordMarkdown.toHTML(editorRankHeader, {embed: true, cssModuleNames: { 'd-h3': 'wmestd-h3' }})}
+                            ${renderDiscordMarkdown(editorRankHeader, currentSelectedServerConfig.metadata.countryCode, {embed: true, cssModuleNames: { 'd-h3': 'wmestd-h3' }})}
                             <span role="img" aria-label="App" class="wmestd-d-bot-tag"><span class="wmestd-d-bot-tag-text">App</span></span><br>
                         </div>
                         <div>
-                            ${discordMarkdown.toHTML(previewLines.join("\n"), {embed: true, cssModuleNames: { 'd-subtext': 'wmestd-subtitle' }})}
+                            ${renderDiscordMarkdown(previewLines.join("\n"), currentSelectedServerConfig.metadata.countryCode, {embed: true, cssModuleNames: { 'd-subtext': 'wmestd-subtitle' }})}
                         </div>
                     </div>
                 </div>`;
@@ -2745,10 +3150,11 @@ async function constructRequest(iconAction) {
         satImagesCity: modalResult.satImagesCity,
     });
     let TextToSend = finalMessageLines.join("\r\n");
+    const countryCode = currentSelectedServerConfig.metadata.countryCode;
 
     if (DEBUG) {
         LOG.debug("Final message lines: " + JSON.stringify(finalMessageLines, null, 2));
-        const previewHtml = `${discordMarkdown.toHTML(TextToSend, {embed: true, cssModuleNames: { 'd-subtext': 'wmestd-subtitle' }})}`;
+        const previewHtml = `${renderDiscordMarkdown(TextToSend, countryCode, {embed: true, cssModuleNames: { 'd-subtext': 'wmestd-subtitle' }})}`;
         WazeWrap.Alerts.info(`${SCRIPT_NAME} Request Created`, previewHtml, true, true, 5000);
         WazeWrap.Alerts.info(`${SCRIPT_NAME} Permalink`, `<a href="${permalink}" target="_blank">${permalink}</a> `, false, true, 5000);
     }
@@ -2763,11 +3169,12 @@ async function constructRequest(iconAction) {
         switch (destination.toLowerCase()) {
             case SERVERS.discord: {
                 let destinationServer = currentSelectedServerConfig[destination];
+                const discordContent = replaceServerEmojisWithCodes(TextToSend, countryCode);
 
                 let jsonPayload = {
                     "username": `(${translationsInfo[11]}${requiredRank}) - ${iconActionLocale}`, // L; `(LX) - Action`;
                     "avatar_url": EDITOR_RANK_ICONS[requiredRank],
-                    "content": TextToSend
+                    "content": discordContent
                 };
 
                 // Add `thread_name` to the payload if the selected server is a forum type and the country name is not empty
@@ -2858,23 +3265,30 @@ async function setupIconActions() {
                         LOG.debug(`Auto zooming to selection for ${iconAction}: ${JSON.stringify(iconData)}`);
                         const objectGeometry = iconData.affectedObject.geometry;
                         const objectBBox = turf.bbox(objectGeometry);
-                        const requiredZoomLevel = ACTION_MIN_ZOOM[iconAction];
+                        const minZoomLevel = /** @type {import('wme-sdk-typings').ZoomLevel} */(Math.max(ACTION_MIN_ZOOM[iconAction], wmeSdk.Map.MIN_ZOOM_LEVEL));
+                        const maxZoomLevel = /** @type {import('wme-sdk-typings').ZoomLevel} */(Math.min(ACTION_MAX_ZOOM[iconAction], wmeSdk.Map.MAX_ZOOM_LEVEL));
+                        const zoomToExtent = iconData.zoomToExtent ?? false;
 
-                        LOG.debug(`Centering and zooming to object's extent: ${JSON.stringify(objectBBox)}, Required Min Zoom Level: ${requiredZoomLevel}`);
+                        LOG.debug(`Centering and zooming to object's extent: ${JSON.stringify(objectBBox)}, Required Min Zoom Level: ${minZoomLevel}`);
                         wmeSdk.Map.centerMapOnGeometry({geometry: objectGeometry});
-                        wmeSdk.Map.zoomToExtent({bbox: objectBBox});
+                        zoomToExtent ? wmeSdk.Map.zoomToExtent({bbox: objectBBox}) : wmeSdk.Map.setZoomLevel({zoomLevel: maxZoomLevel});
 
                         const currentZoomLevel = wmeSdk.Map.getZoomLevel();
-                        if (currentZoomLevel < requiredZoomLevel) {
+                        if (currentZoomLevel < minZoomLevel) {
                             // This is lower than recommended zoom level for this action.
                             // Let's ask the user if they want to zoom in to the required level or cancel.
-                            // wmeSdk.Map.setZoomLevel({zoomLevel: requiredZoomLevel});
-                            const message = translationsInfo[98].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", requiredZoomLevel);
+                            // wmeSdk.Map.setZoomLevel({zoomLevel: minZoomLevel});
+                            const message = translationsInfo[98].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", minZoomLevel);
                             WazeWrap.Alerts.confirm(SCRIPT_NAME, `${message}\r\n\r\n<em>Hint: ${translationsInfo[99]}.</em>`,
-                                () => waitAndResolve({waitFor: 1000, retValue: `User chose to continue with current zoom level: ${currentZoomLevel}, which is below the recommended level of ${requiredZoomLevel}`}),
-                                () => reject(`Zoom level too low. Current: ${currentZoomLevel}, Required: ${requiredZoomLevel}`),
+                                () => waitAndResolve({waitFor: 1000, retValue: `User chose to continue with current zoom level: ${currentZoomLevel}, which is below the recommended level of ${minZoomLevel}`}),
+                                () => reject(`Zoom level too low. Current: ${currentZoomLevel}, Required: ${minZoomLevel}`),
                                 `${translationsInfo[59]}`, `${translationsInfo[60]}`
                             );
+                        }
+                        else if (currentZoomLevel > maxZoomLevel) {
+                            // This is higher than recommended zoom level for this action.
+                            LOG.debug(`${translationsInfo[122].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", maxZoomLevel)}`);
+                            waitAndResolve({waitFor: 125, retValue: `Zoom level too high. Current: ${currentZoomLevel}, Max: ${maxZoomLevel}. Zoomed to max level.`});
                         }
                         else {
                             waitAndResolve({waitFor: 125});
@@ -3003,7 +3417,7 @@ function issuePanelClosedHandler({type}) {
  * @return {Promise<void>}
  */
 async function setupIssuePanelActionIcons({id, type}) {
-    LOG.info(`Issue panel opened for ${type} (${id} - ${typeof id}). Setting up action icons, if needed.`);
+    LOG.debug(`Issue panel opened for ${type} (${id} - ${typeof id}). Setting up action icons, if needed.`);
 
     // Reset requestSent flag
     requestSent = false;
@@ -3120,8 +3534,8 @@ async function setupIssuePanelActionIcons({id, type}) {
         const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
         const $controlsContainerDiv = $(element);
         const $murIconContainerDiv = $controlsContainerDiv.children(`div#${KEYS_IDS.WMESTDMurIconContainer}`);
-        const $solvedIcon = getActionIcon(ACTIONS.mur_solved, "to").data({affectedObject: mur, affectedObjectType: type});
-        const $rejectedIcon = getActionIcon(ACTIONS.mur_rejected, "to").data({affectedObject: mur, affectedObjectType: type});
+        const $solvedIcon = getActionIcon(ACTIONS.mur_solved, "to").data({affectedObject: mur, affectedObjectType: type, zoomToExtent: false});
+        const $rejectedIcon = getActionIcon(ACTIONS.mur_rejected, "to").data({affectedObject: mur, affectedObjectType: type, zoomToExtent: false});
 
         // Original controls container is a block element, so we must change it to inline-flex to allow the MUR icons to be displayed inline with the existing controls.
         $controlsContainerDiv.css({
@@ -3152,8 +3566,8 @@ async function setupIssuePanelActionIcons({id, type}) {
         es.geometry = es.geometry ? es.geometry : turf.bboxPolygon(es.bbox).geometry;
         const $controlsContainerDiv = $(element);
         const $esIconContainerDiv = $controlsContainerDiv.children(`div#${KEYS_IDS.WMESTDESIconContainer}`);
-        const $esAcceptIcon = getActionIcon(ACTIONS.es_accept, "to").data({affectedObject: es, affectedObjectType: type});
-        const $esRejectIcon = getActionIcon(ACTIONS.es_reject, "to").data({affectedObject: es, affectedObjectType: type});
+        const $esAcceptIcon = getActionIcon(ACTIONS.es_accept, "to").data({affectedObject: es, affectedObjectType: type, zoomToExtent: true});
+        const $esRejectIcon = getActionIcon(ACTIONS.es_reject, "to").data({affectedObject: es, affectedObjectType: type, zoomToExtent: true});
 
         // Original controls container is a block element, so we must change it to inline-flex to allow the MUR icons to be displayed inline with the existing controls.
         $controlsContainerDiv.css({
@@ -3378,7 +3792,7 @@ async function setupEditPanelActionIcons() {
 
         const $lockContainerDiv = $(element).siblings(`div#${KEYS_IDS.WMESTDLockContainer}`);
         const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDPHazard}" style="display: inline-block;"></div>`);
-        const $hazardIcon = getActionIcon(ACTIONS.hazard).data({"affectedObject": selectedFeatures.objectType === FEATURES.map_comment ? selectedFeature : (await getSegment(selectedFeatures.ids[0])), "affectedObjectType": selectedFeatures.objectType});
+        const $hazardIcon = getActionIcon(ACTIONS.hazard).data({affectedObject: selectedFeatures.objectType === FEATURES.map_comment ? selectedFeature : (await getSegment(selectedFeatures.ids[0])), affectedObjectType: selectedFeatures.objectType, zoomToExtent: true});
         if ($lockContainerDiv.length === 0) {
             LOG.debug(`\tLock container not found; Adding PH icons directly after the lock levels section.`);
             $(`#${KEYS_IDS.WMESTDPHazard}`).remove();
@@ -3408,7 +3822,7 @@ async function setupEditPanelActionIcons() {
             $shadowSecHeader.css({backgroundColor: `${rgb2hex(shadowHeaderBG)}00`, pointerEvents: 'none'});
 
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDSatImages}" style="display: flex; align-items: center; justify-content: flex-end; margin-top: -3rem; margin-bottom: 1rem; padding-right: 1rem;"></div>`);
-            $iconContainer.append(getActionIcon(ACTIONS.sat_images).data({"affectedObject": mapComment, "affectedObjectType": FEATURES.map_comment}));
+            $iconContainer.append(getActionIcon(ACTIONS.sat_images).data({affectedObject: mapComment, affectedObjectType: FEATURES.map_comment, zoomToExtent: true}));
             $(element).after($iconContainer);
             LOG.debug('\tSat Imagery icons added');
         } catch (e) {
@@ -3448,7 +3862,7 @@ async function setupEditPanelActionIcons() {
             const $element = $(element);
             const $altStreetsLabelContainerDiv = $element.parent(`div#${KEYS_IDS.WMESTDAltStreetsLabelContainer}`);
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDCitySeeding}" style="display: inline-block;"></div>`);
-            const $citySeedingIcon = getActionIcon(ACTIONS.city_seeding).data({"affectedObject": segment, "affectedObjectType": FEATURES.segment});
+            const $citySeedingIcon = getActionIcon(ACTIONS.city_seeding).data({affectedObject: segment, affectedObjectType: FEATURES.segment, zoomToExtent: true});
             let containerStyle = `display: flex; align-items: center; justify-content: flex-end; margin-bottom: ${$element.is(':visible') ? '0.5rem' : '-2rem'};`;
 
             $iconContainer.append($citySeedingIcon);
@@ -3479,7 +3893,7 @@ async function setupEditPanelActionIcons() {
             const segment = await getSegment(selectedFeatures.ids[0]);
             const $altStreetsLabelContainerDiv = $element.parent(`div#${KEYS_IDS.WMESTDAltStreetsLabelContainer}`);
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDShields}" style="display: inline-block;"></div>`);
-            const $shieldsIcon = getActionIcon(ACTIONS.shields, "to").data({"affectedObject": segment, "affectedObjectType": FEATURES.segment});
+            const $shieldsIcon = getActionIcon(ACTIONS.shields, "to").data({affectedObject: segment, affectedObjectType: FEATURES.segment, zoomToExtent: true});
             let containerStyle = "display: flex; align-items: center; justify-content: flex-end;";
 
             $iconContainer.append($shieldsIcon);
@@ -3661,6 +4075,10 @@ function init() {
 
     wmeSdk.Events.once({eventName: "wme-ready"}).then(() => {
         LOG.info("WME is now ready, initialising script...");
+        LOG.warn(`DEBUG mode is ${DEBUG ? "enabled" : "disabled"}`);
+        LOG.info(`AutoZoom is ${autoZoom ? "enabled" : "disabled"}`);
+        LOG.info(`Automatically select location based Server/Channel is ${autoSelectServer ? "enabled" : "disabled"}`);
+
 
         userRank = wmeSdk.State.getUserInfo().rank + 1; // WME ranks are 0-based, but we normalise it here
         userName = wmeSdk.State.getUserInfo().userName;
@@ -3669,6 +4087,7 @@ function init() {
 
         //Loading translations
         localisation()
+            .then(getStandardEmojiGroups)
             .then(injectCss)
             .then(setupActionLocales)
             .then(setupIssueTypeLocales)
