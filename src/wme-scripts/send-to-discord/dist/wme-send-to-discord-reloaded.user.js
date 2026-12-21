@@ -2,7 +2,7 @@
 // @name            WME Send to Discord (Reloaded)
 // @namespace       https://greasyfork.org/en/users/1558508-darkest-ways-waze
 // @description     Script to send unlock/closures/Validations requests to Discord
-// @version         2026.12.17.02
+// @version         2026.12.22.02
 // @author          DarkestWays
 // @match           *://*.waze.com/*editor*
 // @exclude         *://*.waze.com/user/editor*
@@ -135,7 +135,10 @@ const _WHATS_NEW_LIST = { // New in this version
     '2026.12.14.01': "<b>New Feature(s):</b><ul><li>Requests for accepting/rejecting ESs can now be made (if an ES is outside the editor's Editable Area or requires a higher ranked Editor)</li></ul>",
     '2026.12.16.01': "<b>Change(s):</b><ul><li>Handle House Numbers in ESs when computing required editor rank</li></ul>",
     '2026.12.17.01': "<b>New Feature(s):</b><ul><li>Add an emoji picker for inserting emojis into Discord messages</li></ul><b>Change(s):</b><ul><li>Fix auto-zooming issues with UR actions</li></ul>",
-    '2026.12.17.02': "<b>New Feature(s):</b><ul><li>Custom Discord server emojis are now rendered in preview and sent to the server</li></ul>"
+    '2026.12.17.02': "<b>New Feature(s):</b><ul><li>Custom Discord server emojis are now rendered in preview and sent to the server</li></ul>",
+    '2026.12.21.01': "<b>Bug Fix(es):</b><ul><li>Ensure WME URLs are for production servers</li><li>Fix icons not showing for segments because of Waze's early Christmas gift a.k.a. HTML structure changes</li></ul>",
+    '2026.12.22.01': "<b>Bug Fix(es):</b><ul><li>Sanitise WME URLs: Do not include UR/ES parameters for an unrelated action.</li></ul>",
+    '2026.12.22.02': "<b>Change(s):</b><ul><li>Show a venue's localised category in preview and Discord messages</li></ul>"
 };
 
 // Var declaration
@@ -149,7 +152,8 @@ const SCRIPT_UPDATE_URL = GM_info.script.updateURL;
 const AUTHOR_URL = "https://www.waze.com/discuss/u/DarkestWays/summary";
 const WME_HOSTS = {
     beta: 'beta.waze.com',
-    prod: 'www.waze.com'
+    prod: 'www.waze.com',
+    prod_alt: 'waze.com',
 };
 const PARENT_EDIT_PANEL_ID = 'edit-panel';
 
@@ -175,7 +179,7 @@ const FEATURES = {
     map_comment: "mapComment",
 };
 const FEATURE_EDITOR_SELECTORS = {
-    segment: 'div.segment-feature-editor',
+    segment: 'div[class^="segmentFeatureEditor"]',
     venue: 'div.venue-feature-editor',
     map_comment: 'div[class^="featureEditor"]',
     // big_junction: 'div.big-junction sidebar-column',
@@ -183,7 +187,7 @@ const FEATURE_EDITOR_SELECTORS = {
 };
 const EDIT_SECTION_SELECTORS = {
     lock_levels: 'div.lock-edit-view',
-    closures: 'div.closures-list',
+    closures: 'div[class^="closuresList"]',
     alt_streets_label: 'div.alt-streets-control wz-label',
     map_comment_header: 'div[class^="featureEditor"] > wz-section-header',
 };
@@ -436,6 +440,8 @@ let userProfileUrl = "https://www.waze.com/account/";
  * @type {import('wme-sdk-typings').UserEditableArea[]}
  */
 let userEditableAreas = [];
+let wmeVenueCategories = null;
+
 let actionsLoaded = false;
 let neededParams = {
     WMESTDCountry: "",
@@ -548,7 +554,26 @@ function sanitiseString(str) {
         .replace(/\s+/g, " ") // Replace multiple spaces with a single space
         .replace(/\\/g, "") // Remove backslashes
         .replace(/<\s*(https?:\/\/[^>\s]+)\s*>/g, "$1") // normalize existing <> wrappers
+        .replace(urlRegex, (_, url) => normaliseWmeHostname(url)) // ensure WME URLs are normalised
         .replace(urlRegex, (_, url) => `<${encodeURI(url)}>`); // wrap every remaining encoded URL once
+}
+
+// Normalise hostname in WME URLs to Production only
+function normaliseWmeHostname(url) {
+    try {
+        const parsedUrl = new URL(url);
+        LOG.debug(`Normalising WME hostname for URL: ${url}`);
+        if (!Object.values(WME_HOSTS).includes(parsedUrl.hostname)) {
+            return url; // Return the original URL if it's not a Waze URL
+        }
+
+        parsedUrl.hostname = WME_HOSTS.prod;
+        LOG.debug(`Normalised WME hostname: ${parsedUrl.toString()}`);
+        return parsedUrl.toString();
+    } catch (error) {
+        LOG.error(`Error normalising WME hostname: ${error.message}`);
+        return url; // Return the original URL if there's an error
+    }
 }
 
 /**
@@ -1441,6 +1466,21 @@ function getIssueTypeL18n(issueType, defaultValue = "General Error") {
 }
 
 /**
+ * Get the localised string for a given venue category, or return the category ID if no localisation is found.
+ * @param {import('wme-sdk-typings').VenueCategoryId} categoryId
+ * @param {string|null} defaultValue
+ * @return {string} Localised name of the venue category, or the category ID if no localisation is found
+ */
+function getVenueCategoryL18n(categoryId, defaultValue = null) {
+    if (!wmeVenueCategories) {
+        wmeVenueCategories = new Map(wmeSdk.DataModel.Venues.getAllVenueCategories().map(category => [category.id, category.localizedName]));
+    }
+    // Only use default value if it is not null; An empty string is a valid default value, so we don't want to override it with the categoryId
+    defaultValue = (defaultValue === null) ? categoryId : defaultValue;
+    return wmeVenueCategories.get(categoryId) || defaultValue; // Fallback to the categoryId if no localisation is found
+}
+
+/**
  * Formats a past timestamp as a relative time, e.g. "3 days ago".
  * @param {number} timestamp Epoch time in milliseconds (values below 1e12 are treated as seconds).
  * @return {string} Empty string if the timestamp is invalid.
@@ -1892,12 +1932,46 @@ async function getCitiesInView() {
 
 /**
  * Returns the current WME permalink (map position, zoom, env and current selection, including issues) as generated by the SDK.
+ * @param {string|null} [iconAction] ACTIONS enum value to determine which params to include in the permalink.
  * @param {number|null} [requestedLock] Lock level to auto-apply on load (`wmestdto` param); only used for Lock/Unlock requests.
  * @returns {string}
  */
-function buildPermalink(requestedLock = null) {
-    const permalink = wmeSdk.Map.getPermalink();
-    return requestedLock === null ? permalink : `${permalink}${permalink.includes("?") ? "&" : "?"}wmestdto=${requestedLock}`;
+function buildPermalink({iconAction = null, requestedLock = null} = {}) {
+    const permalink = normaliseWmeHostname(wmeSdk.Map.getPermalink());
+    try {
+        const parsedUrl = new URL(permalink);
+        const searchParams = new URLSearchParams(parsedUrl.searchParams);
+
+        // Extract parts from which we will rebuild the permalink, keeping required parts and removing ones that may conflict.
+        searchParams.delete("wmestdto"); // Remove any existing lock level from the permalink, as we will add it back if requested.
+        searchParams.set("env", searchParams.get("env") || "row"); // Ensure env is set to row if not present.
+
+        if (requestedLock !== null) {
+            searchParams.set("wmestdto", String(requestedLock));
+        }
+
+        // mapUpdateRequest and editSuggestions are mutually exclusive; if both are present, we will keep only the one that is relevant to the action being requested.
+        switch (iconAction) {
+            case ACTIONS.mur_solved:
+            case ACTIONS.mur_rejected:
+                searchParams.delete("editSuggestions");
+                break;
+            case ACTIONS.es_accept:
+            case ACTIONS.es_reject:
+                searchParams.delete("mapUpdateRequest");
+                break;
+            default: // Remove both if the action is not related to either, as they conflict with each other, and also affect the ability to load the permalink correctly for segments/venues.
+                searchParams.delete("mapUpdateRequest");
+                searchParams.delete("editSuggestions");
+                break;
+        }
+
+        return `${parsedUrl.origin}/editor?${searchParams.toString()}`;
+        // return requestedLock === null ? permalink : `${permalink}${permalink.includes("?") ? "&" : "?"}wmestdto=${requestedLock}`;
+    } catch (e) {
+        LOG.error(`Error parsing permalink: ${e}`);
+        return permalink; // Return the original URL if it cannot be parsed
+    }
 }
 
 /**
@@ -2030,7 +2104,7 @@ async function getSelectionContext(iconAction) {
         case FEATURES.venue: {
             const venue = wmeSdk.DataModel.Venues.getById({venueId: selectedIds[0]}); // Could return null if the venue is not found, but we assume it exists since it was selected.
             address = wmeSdk.DataModel.Venues.getAddress({venueId: selectedIds[0]});
-            typeL10n = `${venue.isResidential ? `${translationsInfo[70]} ` : ""}${translationsInfo[23]}`; // (residential)?venue(: name)?
+            typeL10n = `${getVenueCategoryL18n(venue.categories[0])} ${translationsInfo[23]}`; // <venue category> venue
             name = venue.name || "";
             lockRanks.push(venue.lockRank);
             break;
@@ -2916,7 +2990,11 @@ function collectRequestViaModal(iconAction, context) {
     });
 }
 
-// Construction of the request
+/**
+ * Constructs the request payload and sends it to the Discord webhook based on the provided action.
+ * @param {string} iconAction - The action for which the request is being constructed (e.g., lock, unlock, closure, hazard, city_seeding, sat_images).
+ * @return {Promise<void>}
+ */
 async function constructRequest(iconAction) {
     LOG.info(`Constructing request for action: ${iconAction}`);
     let channel;
@@ -2936,7 +3014,7 @@ async function constructRequest(iconAction) {
         return; // Exit early if there are unsaved changes
     }
 
-    let permalink = buildPermalink();
+    let permalink = buildPermalink({iconAction});
     let requiredRank = getRequiredRank(selectionContext.lockRanks, iconAction);
     const textSelection = selectionContext.text;
     const shouldBeLockedAt = getSuggestedLockLevel(selectionContext.segments); // This is only used for Lock requests.
@@ -3081,7 +3159,7 @@ async function constructRequest(iconAction) {
             const requestedLock = modalResult.lockLevel;
             // This is if the requested lock level is higher than the computed required rank for the selected segments, we need to update it to the requested level
             requiredRank = requestedLock > requiredRank ? requestedLock : requiredRank;
-            permalink = buildPermalink(requestedLock);
+            permalink = buildPermalink({requestedLock});
             break;
         }
 
@@ -4082,7 +4160,7 @@ function init() {
 
         userRank = wmeSdk.State.getUserInfo().rank + 1; // WME ranks are 0-based, but we normalise it here
         userName = wmeSdk.State.getUserInfo().userName;
-        userProfileUrl = wmeSdk.DataModel.Users.getUserProfileLink({userName: userName});
+        userProfileUrl = normaliseWmeHostname(wmeSdk.DataModel.Users.getUserProfileLink({userName: userName}));
         userEditableAreas = wmeSdk.State.getUserInfo().editableAreas;
 
         //Loading translations
