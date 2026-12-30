@@ -2,7 +2,7 @@
 // @name            WME Send to Discord (Reloaded)
 // @namespace       https://greasyfork.org/en/users/1558508-darkest-ways-waze
 // @description     Script to send unlock/closures/Validations requests to Discord
-// @version         2026.12.30.01
+// @version         2026.12.30.02
 // @author          DarkestWays
 // @match           *://*.waze.com/*editor*
 // @exclude         *://*.waze.com/user/editor*
@@ -140,6 +140,7 @@ const _WHATS_NEW_LIST = { // New in this version
     '2026.12.22.01': "<b>Bug Fix(es):</b><ul><li>Sanitise WME URLs: Do not include UR/ES parameters for an unrelated action.</li></ul>",
     '2026.12.22.02': "<b>Change(s):</b><ul><li>Show a venue's localised category in preview and Discord messages</li></ul>",
     '2026.12.30.01': "<b>Change(s):</b><ul><li>Better keyboard navigation of the request dialog box</li><li>Fix bug where icons in ES/UR panel disappeared after a save</li></ul>",
+    '2026.12.30.02': "<b>Change(s):</b><ul><li>Switch to the WME SDK's async mode</li><li>Fix map comment icons not being re-added after a save</li></ul>",
 };
 
 // Var declaration
@@ -424,9 +425,10 @@ let DEBUG = localStorage.getItem(KEYS_IDS.WMESTDDebug) === "true";
 let autoZoom = localStorage.getItem(KEYS_IDS.WMESTDAutoZoom) === "true";
 let autoSelectServer = localStorage.getItem(KEYS_IDS.WMESTDAutoSelectServer) === "true";
 
-/** @type {import('wme-sdk-typings').WmeSDK} */
+/** @type {import('wme-sdk-typings').AsyncWmeSDK} */
 let wmeSdk = null;
 let editPanelObserver = null;
+let editPanelGeneration = 0;
 let issuePanelObserver = null;
 /** @type {{id: (string|number), type: import('wme-sdk-typings').IssueTrackerType, summary: string, lockRanks: import('wme-sdk-typings').UserRank[]} | null} The Issue Tracker item whose panel was opened last. */
 let activeIssue = null;
@@ -1426,44 +1428,55 @@ async function setupLocationOverlay() {
 
     container.appendChild(overlay);
 
-    function updateLocationOverlay() {
-        const currentZoomLevel = wmeSdk.Map.getZoomLevel();
-        const {cityName, stateName, countryName} = getLocationNames();
-        const location = [cityName, stateName, countryName].join(" / ");
-        const suffix = currentZoomLevel < 12 ? " (stale data)" : "";
-        overlay.textContent = `${SCRIPT_SHORTNAME} Top Location: ${location || "Unavailable"}${suffix}`;
-        overlay.hidden = !DEBUG;
+    let latestUpdate = 0;
+
+    async function updateLocationOverlay() {
+        const update = ++latestUpdate;
+        try {
+            const currentZoomLevel = await wmeSdk.Map.getZoomLevel();
+            const {cityName, stateName, countryName} = await getLocationNames();
+            if (update !== latestUpdate) return; // A newer map event has superseded this one
+            const location = [cityName, stateName, countryName].join(" / ");
+            const suffix = currentZoomLevel < 12 ? " (stale data)" : "";
+            overlay.textContent = `${SCRIPT_SHORTNAME} Top Location: ${location || "Unavailable"}${suffix}`;
+            overlay.hidden = !DEBUG;
+        } catch (e) {
+            LOG.error(`Location overlay: ${e}`);
+        }
     }
 
-    updateLocationOverlay();
+    await updateLocationOverlay();
     wmeSdk.Events.on({eventName: "wme-map-move-end", eventHandler: updateLocationOverlay});
     wmeSdk.Events.on({eventName: "wme-map-data-loaded", eventHandler: updateLocationOverlay});
 }
 
 // Wait for the map data to finish loading before proceeding with any operations that depend on the map being fully loaded
 async function waitForMapDataLoaded() {
-    return new Promise((resolve) => {
-        if (wmeSdk.State.isMapLoading()) {
-            LOG.debug(`\tMap is loading... Wait for it to finish.`);
-            const handlerCleanup = wmeSdk.Events.on({
-                eventName: "wme-map-data-loaded",
-                eventHandler: () => {
-                    if (wmeSdk.State.isMapLoading()) {
-                        LOG.debug(`\t...still loading!`);
-                    }
-                    else {
-                        LOG.debug(`\tMap has finished loading!!!`);
-                        handlerCleanup();
-                        LOG.debug(`\tHandler disconnected.`);
-                        resolve();
-                    }
+    return new Promise((resolve, reject) => {
+        let done = false;
+
+        async function checkLoaded() {
+            try {
+                const isLoading = await wmeSdk.State.isMapLoading();
+                if (done) return;
+                if (isLoading) {
+                    LOG.debug(`\tMap is loading... Wait for it to finish.`);
+                    return;
                 }
-            });
+                done = true;
+                handlerCleanup();
+                LOG.debug(`\tMap has finished loading.`);
+                resolve();
+            } catch (e) {
+                done = true;
+                handlerCleanup();
+                reject(e);
+            }
         }
-        else {
-            LOG.debug(`\tMap is already loaded.`);
-            resolve();
-        }
+
+        // Subscribe before the first check, so the event cannot be missed while the check is pending
+        const handlerCleanup = wmeSdk.Events.on({eventName: "wme-map-data-loaded", eventHandler: checkLoaded});
+        checkLoaded();
     });
 }
 
@@ -1493,11 +1506,12 @@ function getIssueTypeL18n(issueType, defaultValue = "General Error") {
  * Get the localised string for a given venue category, or return the category ID if no localisation is found.
  * @param {import('wme-sdk-typings').VenueCategoryId} categoryId
  * @param {string|null} defaultValue
- * @return {string} Localised name of the venue category, or the category ID if no localisation is found
+ * @return {Promise<string>} Localised name of the venue category, or the category ID if no localisation is found
  */
-function getVenueCategoryL18n(categoryId, defaultValue = null) {
+async function getVenueCategoryL18n(categoryId, defaultValue = null) {
     if (!wmeVenueCategories) {
-        wmeVenueCategories = new Map(wmeSdk.DataModel.Venues.getAllVenueCategories().map(category => [category.id, category.localizedName]));
+        const categories = await wmeSdk.DataModel.Venues.getAllVenueCategories();
+        wmeVenueCategories = new Map(categories.map(category => [category.id, category.localizedName]));
     }
     // Only use default value if it is not null; An empty string is a valid default value, so we don't want to override it with the categoryId
     defaultValue = (defaultValue === null) ? categoryId : defaultValue;
@@ -1573,16 +1587,15 @@ function getActionIcon(action, preposition = "for") {
 async function getSegment(segmentId) {
     try {
         LOG.debug(`Retrieving segment with ID ${segmentId}`);
-        const segment = wmeSdk.DataModel.Segments.getById({segmentId: segmentId});
+        const segment = await wmeSdk.DataModel.Segments.getById({segmentId: segmentId});
         if (segment) {
             LOG.debug(`Segment ${segmentId} found in DataModel`);
             return segment;
         }
         // Ensure the segment is loaded in the DataModel
-        return await wmeSdk.DataModel.Segments.findSegment({segmentId: segmentId}).then((segment) => {
-            LOG.debug(`Segment ${segmentId} loaded from external sources: ${segment ? 'found' : 'not found'}`);
-            return segment;
-        });
+        const loadedSegment = await wmeSdk.DataModel.Segments.findSegment({segmentId: segmentId});
+        LOG.debug(`Segment ${segmentId} loaded from external sources: ${loadedSegment ? 'found' : 'not found'}`);
+        return loadedSegment;
     } catch (e) {
         LOG.error(`Error retrieving segment with ID ${segmentId}: ${e}`);
         return null;
@@ -1608,24 +1621,20 @@ async function getSegments(segmentIds) {
 /**
  * Returns an array of all alternate streets for the given segments.
  * @param {import('wme-sdk-typings').Segment[]} segments
- * @return {import('wme-sdk-typings').Street[]}
+ * @return {Promise<import('wme-sdk-typings').Street[]>}
  */
-function getAllAlternateStreets(segments) {
-    const alternateStreets = [];
-    for (const segment of segments) {
-        const alternateStreetIds = segment.alternateStreetIds ?? [];
-        const streets = alternateStreetIds.map(streetId => wmeSdk.DataModel.Streets.getById({ streetId })).filter(Boolean);
-        alternateStreets.push(...streets);
-    }
-    return alternateStreets;
+async function getAllAlternateStreets(segments) {
+    const streetIds = segments.flatMap(segment => segment.alternateStreetIds ?? []);
+    const streets = await Promise.all(streetIds.map(async streetId => wmeSdk.DataModel.Streets.getById({ streetId })));
+    return streets.filter(Boolean);
 }
 
 /**
  * Returns the most common street name among the given segments, or null if no common name is found.
  * @param {import('wme-sdk-typings').Segment[]} segments
- * @return {null|string}
+ * @return {Promise<null|string>}
  */
-function getCommonStreetName(segments) {
+async function getCommonStreetName(segments) {
     if (!segments || segments.length === 0) {
         return null;
     }
@@ -1634,7 +1643,8 @@ function getCommonStreetName(segments) {
     const nameCounts = new Map();
     for (const seg of segments) {
         const streetIds = [seg.primaryStreetId, ...(seg.alternateStreetIds ?? [])].filter(x => x !== null);
-        const streetNames = new Set(streetIds.map(streetId => wmeSdk.DataModel.Streets.getById({ streetId })?.name).filter(Boolean));
+        const streets = await Promise.all(streetIds.map(async streetId => wmeSdk.DataModel.Streets.getById({ streetId })));
+        const streetNames = new Set(streets.map(street => street?.name).filter(Boolean));
         for (const streetName of streetNames) nameCounts.set(streetName, (nameCounts.get(streetName) ?? 0) + 1);
     }
 
@@ -1648,17 +1658,17 @@ function getCommonStreetName(segments) {
  * @param {import('wme-sdk-typings').Point|import('wme-sdk-typings').Polygon} featureGeometry The given point or polygon to which find the closest segment.
  * @param {boolean} ignorePLR If true, "Parking Lot Road" segments will be ignored when finding the closest segment.
  * @param {boolean} ignoreUnnamedPR If true, "Private Road" segments will be ignored when finding the closest segment.
- * @returns {import('wme-sdk-typings').Segment | undefined} The closest segment to the given point, or undefined if no segments are found.
+ * @returns {Promise<import('wme-sdk-typings').Segment | undefined>} The closest segment to the given point, or undefined if no segments are found.
  **/
-function findClosestSegment(featureGeometry, ignorePLR, ignoreUnnamedPR) {
+async function findClosestSegment(featureGeometry, ignorePLR, ignoreUnnamedPR) {
     /**
      * Returns an array of all segments in the current extent
      * @function getOnscreenSegments
-     * @returns {import('wme-sdk-typings').Segment[]} An array of all segments in the current extent
+     * @returns {Promise<import('wme-sdk-typings').Segment[]>} An array of all segments in the current extent
      **/
-    function getOnscreenSegments() {
-        let wmeAllSegments = wmeSdk.DataModel.Segments.getAll();
-        let wmeMapExtent = wmeSdk.Map.getMapExtent();
+    async function getOnscreenSegments() {
+        let wmeAllSegments = await wmeSdk.DataModel.Segments.getAll();
+        let wmeMapExtent = await wmeSdk.Map.getMapExtent();
         let onScreenSegments = [];
 
         LOG.debug(`All Segments: ${wmeAllSegments.length}`);
@@ -1675,13 +1685,13 @@ function findClosestSegment(featureGeometry, ignorePLR, ignoreUnnamedPR) {
     /**
      * Returns the street name for a given primary street ID
      * @param primaryStreetID
-     * @return {string | undefined}
+     * @return {Promise<string | undefined>}
      */
-    function getStreetName(primaryStreetID) {
-        return wmeSdk.DataModel.Streets.getById({streetId: primaryStreetID})?.name;
+    async function getStreetName(primaryStreetID) {
+        return (await wmeSdk.DataModel.Streets.getById({streetId: primaryStreetID}))?.name;
     }
 
-    let onscreenSegments = getOnscreenSegments();
+    let onscreenSegments = await getOnscreenSegments();
     let minDistance = Infinity;
     let closestSegment;
 
@@ -1697,7 +1707,7 @@ function findClosestSegment(featureGeometry, ignorePLR, ignoreUnnamedPR) {
             continue;
         }
 
-        if (ignoreUnnamedPR && segmentType === WME_ROAD_TYPES.PRIVATE_ROAD && !!getStreetName(osSegment.primaryStreetId)) {
+        if (ignoreUnnamedPR && segmentType === WME_ROAD_TYPES.PRIVATE_ROAD && !!(await getStreetName(osSegment.primaryStreetId))) {
             continue;
         }
 
@@ -1809,7 +1819,7 @@ async function getEntityEditLockRanks({objectType, objectId}) {
                 break;
             }
             case "node": {
-                const node = wmeSdk.DataModel.Nodes.getById({nodeId: Number(objectId)});
+                const node = await wmeSdk.DataModel.Nodes.getById({nodeId: Number(objectId)});
                 node ? (await getSegments(node.connectedSegmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`Node ${objectId} not found`);
                 break;
             }
@@ -1818,7 +1828,7 @@ async function getEntityEditLockRanks({objectType, objectId}) {
             case "junctionConnection": {
                 // It seems like the objectId contains a superfluous '/' in the middle, so we need to remove it
                 const turnId = String(objectId).replace('/', '');
-                let turn = wmeSdk.DataModel.Turns.getById({turnId}); // Data may not exist in the DataModel, and calling refresh doesn't seem to work.
+                let turn = await wmeSdk.DataModel.Turns.getById({turnId}); // Data may not exist in the DataModel, and calling refresh doesn't seem to work.
                 if (turn) {
                     (await getSegments([turn.fromSegmentId, turn.toSegmentId, ...(turn.segmentPath ?? [])])).forEach(seg => computedRanks.add(segRank(seg)));
                 }
@@ -1832,46 +1842,46 @@ async function getEntityEditLockRanks({objectType, objectId}) {
                 break;
             }
             case "junction": {
-                const junction = wmeSdk.DataModel.Junctions.getById({junctionId: Number(objectId)});
+                const junction = await wmeSdk.DataModel.Junctions.getById({junctionId: Number(objectId)});
                 junction ? (await getSegments(junction.segmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`Junction ${objectId} not found`);
                 break;
             }
             case "bigJunction": {
-                const jb = wmeSdk.DataModel.BigJunctions.getById({bigJunctionId: Number(objectId)});
+                const jb = await wmeSdk.DataModel.BigJunctions.getById({bigJunctionId: Number(objectId)});
                 jb ? (await getSegments(jb.segmentIds)).forEach(seg => computedRanks.add(segRank(seg))) : LOG.debug(`BigJunction ${objectId} not found`);
                 break;
             }
             case "venue": {
-                const venue = wmeSdk.DataModel.Venues.getById({venueId: String(objectId)});
+                const venue = await wmeSdk.DataModel.Venues.getById({venueId: String(objectId)});
                 venue ? computedRanks.add(venue.lockRank ?? 0) : LOG.debug(`Venue ${objectId} not found`);
                 break;
             }
             case "permanentHazard": {
-                // Hazard can be any sub-class of BasePermanentHazard. Interface defines a `lockRank`, some may also have `rank`.
-                const hazard = wmeSdk.DataModel.PermanentHazards.getById({hazardId: Number(objectId)});
+                // Hazard can be any subclass of BasePermanentHazard. Interface defines a `lockRank`, some may also have `rank`.
+                const hazard = await wmeSdk.DataModel.PermanentHazards.getById({hazardId: Number(objectId)});
                 hazard ? computedRanks.add(hazard.lockRank ?? ACTION_MIN_RANK[ACTIONS.hazard]) : LOG.debug(`PermanentHazard ${objectId} not found`);
                 hazard?.segmentId ? computedRanks.add(segRank(await getSegment(hazard.segmentId))) : LOG.debug(`PermanentHazard ${objectId} not found or has no segmentId`);
                 break;
             }
             case "roadClosure": {
-                const rc = wmeSdk.DataModel.RoadClosures.getById({roadClosureId: String(objectId)});
+                const rc = await wmeSdk.DataModel.RoadClosures.getById({roadClosureId: String(objectId)});
                 const seg = rc ? await getSegment(rc.segmentId) : null;
                 computedRanks.add(Math.max(ACTION_MIN_RANK[ACTIONS.closure], seg ? segRank(seg) : 0))
                 break;
             }
             case "turnClosure": {
-                const tc = wmeSdk.DataModel.TurnClosures.getById({turnClosureId: String(objectId)});
+                const tc = await wmeSdk.DataModel.TurnClosures.getById({turnClosureId: String(objectId)});
                 const segRanks = tc ? (await getSegments([tc.fromSegmentId, tc.toSegmentId])).map(segRank) : [];
                 computedRanks.add(Math.max(ACTION_MIN_RANK[ACTIONS.closure], ...segRanks));
                 break;
             }
             case "mapComment": {
-                const mc = wmeSdk.DataModel.MapComments.getById({mapCommentId: String(objectId)});
+                const mc = await wmeSdk.DataModel.MapComments.getById({mapCommentId: String(objectId)});
                 computedRanks.add(mc ? mc.lockRank ?? 0 : 0);
                 break;
             }
             case "majorTrafficEvent": {
-                const mte = wmeSdk.DataModel.MajorTrafficEvents.getById({majorTrafficEventId: String(objectId)});
+                const mte = await wmeSdk.DataModel.MajorTrafficEvents.getById({majorTrafficEventId: String(objectId)});
                 computedRanks.add(mte ? mte.lockRank ?? 0 : 0);
                 break;
             }
@@ -1906,7 +1916,7 @@ async function getEditSuggestionLockRanks(es) {
     const lockRanks = new Set();
 
     if (es.source === "WME" && es.modificationData?.createdBy) {
-        const editorRank = wmeSdk.DataModel.Users.getByUserName({userName: es.modificationData.createdBy})?.rank ?? 0
+        const editorRank = (await wmeSdk.DataModel.Users.getByUserName({userName: es.modificationData.createdBy}))?.rank ?? 0
         lockRanks.add(editorRank);
         LOG.debug(`\tEditSuggestion ${es.id} is from WME by ${es.modificationData?.createdBy} (${editorRank});`);
     }
@@ -1937,9 +1947,9 @@ async function getEditSuggestionLockRanks(es) {
  * @return {Promise<*[]>}
  */
 async function getCitiesInView() {
-    const mapExtent = wmeSdk.Map.getMapExtent();
+    const mapExtent = await wmeSdk.Map.getMapExtent();
     const bbox = turf.bboxPolygon(mapExtent);
-    const wmeCities = wmeSdk.DataModel.Cities.getAll();
+    const wmeCities = await wmeSdk.DataModel.Cities.getAll();
     const citiesInView = [];
 
     LOG.debug(`Total cities in WME: ${wmeCities.length}`);
@@ -1958,10 +1968,10 @@ async function getCitiesInView() {
  * Returns the current WME permalink (map position, zoom, env and current selection, including issues) as generated by the SDK.
  * @param {string|null} [iconAction] ACTIONS enum value to determine which params to include in the permalink.
  * @param {number|null} [requestedLock] Lock level to auto-apply on load (`wmestdto` param); only used for Lock/Unlock requests.
- * @returns {string}
+ * @returns {Promise<string>}
  */
-function buildPermalink({iconAction = null, requestedLock = null} = {}) {
-    const permalink = normaliseWmeHostname(wmeSdk.Map.getPermalink());
+async function buildPermalink({iconAction = null, requestedLock = null} = {}) {
+    const permalink = normaliseWmeHostname(await wmeSdk.Map.getPermalink());
     try {
         const parsedUrl = new URL(permalink);
         const searchParams = new URLSearchParams(parsedUrl.searchParams);
@@ -2047,13 +2057,13 @@ function getRequiredRank(lockRanks, iconAction) {
 /**
  * City, state and country names for the given address, falling back to the ones at the map centre.
  * @param {{city?: {name?: string}, state?: {name?: string}, country?: {name?: string}} | null} [address]
- * @returns {{cityName: string, stateName: string, countryName: string}}
+ * @returns {Promise<{cityName: string, stateName: string, countryName: string}>}
  */
-function getLocationNames(address) {
+async function getLocationNames(address) {
     return {
-        cityName: address?.city?.name ?? wmeSdk.DataModel.Cities.getTopCity()?.name ?? "",
-        stateName: address?.state?.name ?? wmeSdk.DataModel.States.getTopState()?.name ?? "",
-        countryName: address?.country?.name ?? wmeSdk.DataModel.Countries.getTopCountry()?.name ?? "",
+        cityName: address?.city?.name ?? (await wmeSdk.DataModel.Cities.getTopCity())?.name ?? "",
+        stateName: address?.state?.name ?? (await wmeSdk.DataModel.States.getTopState())?.name ?? "",
+        countryName: address?.country?.name ?? (await wmeSdk.DataModel.Countries.getTopCountry())?.name ?? "",
     };
 }
 
@@ -2099,7 +2109,7 @@ async function getSelectionContext(iconAction) {
      *   | { ids: string[]; localizedTypeName: string; objectType: typeof MAP_COMMENT }; 0|1 map comment
      *   | { ids: number[]; localizedTypeName: string; objectType: typeof SEGMENT_SUGGESTION }; 1+ segment suggestions
      */
-    const selectedFeatures = wmeSdk.Editing.getSelection();
+    const selectedFeatures = await wmeSdk.Editing.getSelection();
     LOG.debug(selectedFeatures);
 
     // Only proceed if one or more supported features are selected.
@@ -2117,8 +2127,8 @@ async function getSelectionContext(iconAction) {
         case FEATURES.segment: {
             typeL10n = translationsInfo[28]; // segment
             segments = await getSegments(selectedIds);
-            name = getCommonStreetName(segments) || "";
-            address = wmeSdk.DataModel.Segments.getAddress({segmentId: selectedIds[selectedIds.length - 1]});
+            name = (await getCommonStreetName(segments)) || "";
+            address = await wmeSdk.DataModel.Segments.getAddress({segmentId: selectedIds[selectedIds.length - 1]});
             for (const segment of segments) {
                 lockRanks.push(segment.lockRank ?? segment.rank); // `lockRank` is user applied lock level, `rank` is the Waze's default lock level for the segment.
             }
@@ -2126,17 +2136,17 @@ async function getSelectionContext(iconAction) {
             break;
         }
         case FEATURES.venue: {
-            const venue = wmeSdk.DataModel.Venues.getById({venueId: selectedIds[0]}); // Could return null if the venue is not found, but we assume it exists since it was selected.
-            address = wmeSdk.DataModel.Venues.getAddress({venueId: selectedIds[0]});
-            typeL10n = `${getVenueCategoryL18n(venue.categories[0])} ${translationsInfo[23]}`; // <venue category> venue
+            const venue = await wmeSdk.DataModel.Venues.getById({venueId: selectedIds[0]}); // Could return null if the venue is not found, but we assume it exists since it was selected.
+            address = await wmeSdk.DataModel.Venues.getAddress({venueId: selectedIds[0]});
+            typeL10n = `${await getVenueCategoryL18n(venue.categories[0])} ${translationsInfo[23]}`; // <venue category> venue
             name = venue.name || "";
             lockRanks.push(venue.lockRank);
             break;
         }
         case FEATURES.map_comment: {
-            const mapComment = wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedIds[0]});
-            const closestSegment = findClosestSegment(mapComment.geometry, true, true);
-            address = closestSegment ? wmeSdk.DataModel.Segments.getAddress({segmentId: closestSegment.id}) : null; // Map Comment has only geometry (Point|Polygon).
+            const mapComment = await wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedIds[0]});
+            const closestSegment = await findClosestSegment(mapComment.geometry, true, true);
+            address = closestSegment ? await wmeSdk.DataModel.Segments.getAddress({segmentId: closestSegment.id}) : null; // Map Comment has only geometry (Point|Polygon).
             typeL10n = translationsInfo[26]; // map comment
             name = mapComment.subject || "";
             lockRanks.push(mapComment.lockRank);
@@ -2160,9 +2170,9 @@ async function getSelectionContext(iconAction) {
 /**
  * Returns the server configuration for the currently selected server, or the server configuration for current location if auto-select is enabled and the zoom level is greater than 11.
  * This allows the user to have their default State channel selected, but if they zoom in to a specific area, the script will automatically select the server for that location.
- * @return {*|{metadata: {serverKey: *, serverName: *, countryName: *, stateName: *}}|{metadata: {serverKey: *|null|undefined, serverName: string, countryName: string, stateName: string}}}
+ * @return {Promise<*|{metadata: {serverKey: *, serverName: *, countryName: *, stateName: *}}|{metadata: {serverKey: *|null|undefined, serverName: string, countryName: string, stateName: string}}>}
  */
-function getDestinationServer() {
+async function getDestinationServer() {
     const currentSelectedServerConfig = {
         ...SERVER_DB[LS.get(KEYS_IDS.WMESTDServer)],
         metadata: {
@@ -2175,8 +2185,8 @@ function getDestinationServer() {
     };
     let serverConfigForLocation, serverName, serverKey, countryCode, countryName, stateName;
 
-    if (autoSelectServer && wmeSdk.Map.getZoomLevel() > 11) {
-        ({stateName, countryName} = getLocationNames());
+    if (autoSelectServer && (await wmeSdk.Map.getZoomLevel()) > 11) {
+        ({stateName, countryName} = await getLocationNames());
         // Reverse lookup country name from COUNTRY_DB and state name from STATE_DB to find their codes for comparison with the server config.
         countryCode = Object.keys(COUNTRY_DB).find(key => COUNTRY_DB[key] === countryName);
         const stateCode = countryCode ? Object.keys(STATE_DB[countryCode] || {}).find(key => STATE_DB[countryCode][key] === stateName) || "ns" : undefined; // Default to "ns" if no state is found for the country
@@ -2352,9 +2362,10 @@ function getRequestModalHtml() {
  * @returns {Promise<{cancelled: boolean, dismissed: (boolean|undefined), reason: string, details: string, isLockType: boolean, isClosureType: boolean, isCitySeedingType: boolean, lockLevel: number|null, closureStart: string|null, closureEnd: string|null, closureDirection: string|null, mapNoteConfirmed: boolean, requestedPHType: string|null, citySeedingName: string|null, satImagesFreshness: string|null, satImagesCity: string|null }>} A Promise that resolves with the collected request details.
  * @see {@link getRequestModalHtml} for the modal HTML structure.
  */
-function collectRequestViaModal(iconAction, context) {
+async function collectRequestViaModal(iconAction, context) {
     // context: { permalink, textSelection, locationDetails, suggestedLockLevel, requiredRank, iconActionLocale, basePreviewBuilder }
     // return: { cancelled, dismissed (only set when closed via the X button), reason, details, isLockType, isClosureType, isCitySeedingType, lockLevel, closureStart, closureEnd, closureDirection, mapNoteConfirmed, requestedPHType, citySeedingName }
+    const destinationServer = await getDestinationServer();
     return new Promise((resolve) => {
         if (!document.getElementById(KEYS_IDS.WMESTDRequestModal)) {
             $("body").append(getRequestModalHtml());
@@ -2397,7 +2408,6 @@ function collectRequestViaModal(iconAction, context) {
         const isHazardType = [ACTIONS.hazard].includes(iconAction);
         const isCitySeedingType = [ACTIONS.city_seeding].includes(iconAction);
         const isSatelliteImageryType = [ACTIONS.sat_images].includes(iconAction);
-        const destinationServer = getDestinationServer();
         const channelNameOverride = {
             [ACTIONS.city_seeding]: destinationServer[SERVERS.discord][`channel_${CHANNELS.city_seeding}`],
             [ACTIONS.sat_images]: destinationServer[SERVERS.discord][`channel_${CHANNELS.sat_images}`]
@@ -2802,24 +2812,20 @@ function collectRequestViaModal(iconAction, context) {
             $satImagesCity.val(context.locationDetails.city || "");
             if (!context.locationDetails.city || context.locationDetails.city.trim() === "") {
                 LOG.warn("No city name found in context for satellite imagery request. City input will be enabled.");
-                try {
-                    getCitiesInView().then((cities) => {
-                        if (cities.length > 0) {
-                            const cityNames = cities.map(city => city.name).filter(name => name && name.trim() !== "");
-                            if (cityNames.length > 0) {
-                                $satImagesCity.val(cityNames.join(", "));
-                            }
-                            else {
-                                LOG.warn("No valid city names found in the cities in view.");
-                            }
+                getCitiesInView().then((cities) => {
+                    if (cities.length > 0) {
+                        const cityNames = cities.map(city => city.name).filter(name => name && name.trim() !== "");
+                        if (cityNames.length > 0) {
+                            $satImagesCity.val(cityNames.join(", "));
                         }
                         else {
-                            LOG.warn("No cities found in view for satellite imagery request.");
+                            LOG.warn("No valid city names found in the cities in view.");
                         }
-                    });
-                } catch (error) {
-                    LOG.error("Error getting cities in view:", error);
-                }
+                    }
+                    else {
+                        LOG.warn("No cities found in view for satellite imagery request.");
+                    }
+                }).catch((error) => LOG.error(`Error getting cities in view: ${error}`));
                 $satImagesCity.removeAttr("disabled").removeAttr("aria-disabled").removeAttr("readonly").removeAttr("aria-readonly");
             }
             else {
@@ -3036,9 +3042,9 @@ function collectRequestViaModal(iconAction, context) {
 async function constructRequest(iconAction) {
     LOG.info(`Constructing request for action: ${iconAction}`);
     let channel;
-    const currentSelectedServerConfig = getDestinationServer();
+    const currentSelectedServerConfig = await getDestinationServer();
     const iconActionLocale = getActionL18n(iconAction);
-    const unsavedCount = wmeSdk.Editing.getUnsavedChangesCount();
+    const unsavedCount = await wmeSdk.Editing.getUnsavedChangesCount();
 
     const selectionContext = await getSelectionContext(iconAction);
     if (!selectionContext) {
@@ -3052,12 +3058,12 @@ async function constructRequest(iconAction) {
         return; // Exit early if there are unsaved changes
     }
 
-    let permalink = buildPermalink({iconAction});
+    let permalink = await buildPermalink({iconAction});
     let requiredRank = getRequiredRank(selectionContext.lockRanks, iconAction);
     const textSelection = selectionContext.text;
     const shouldBeLockedAt = getSuggestedLockLevel(selectionContext.segments); // This is only used for Lock requests.
 
-    const {cityName, stateName, countryName} = getLocationNames(selectionContext.address);
+    const {cityName, stateName, countryName} = await getLocationNames(selectionContext.address);
     const locationDetails = {
         city: cityName,
         state: stateName,
@@ -3197,7 +3203,7 @@ async function constructRequest(iconAction) {
             const requestedLock = modalResult.lockLevel;
             // This is if the requested lock level is higher than the computed required rank for the selected segments, we need to update it to the requested level
             requiredRank = requestedLock > requiredRank ? requestedLock : requiredRank;
-            permalink = buildPermalink({requestedLock});
+            permalink = await buildPermalink({requestedLock});
             break;
         }
 
@@ -3367,66 +3373,56 @@ async function setupIconActions() {
         LOG.debug(`Clicked on icon: ${iconAction}`);
 
         async function _autoZoomToSelection() {
-            return new Promise((resolve, reject) => {
+            if (!autoZoom) return;
 
-                function waitAndResolve({waitFor = 0, retValue = ""}) {
-                    // Sleep for a short duration to allow Data Models to update.
-                    setTimeout(() => {
-                        resolve(retValue);
-                    }, waitFor); // waitFor milliseconds
+            let currentZoomLevel, minZoomLevel;
+            try {
+                LOG.debug(`Auto zooming to selection for ${iconAction}: ${JSON.stringify(iconData)}`);
+                const objectGeometry = iconData.affectedObject.geometry;
+                const objectBBox = turf.bbox(objectGeometry);
+                minZoomLevel = /** @type {import('wme-sdk-typings').ZoomLevel} */(Math.max(ACTION_MIN_ZOOM[iconAction], wmeSdk.Map.MIN_ZOOM_LEVEL));
+                const maxZoomLevel = /** @type {import('wme-sdk-typings').ZoomLevel} */(Math.min(ACTION_MAX_ZOOM[iconAction], wmeSdk.Map.MAX_ZOOM_LEVEL));
+                const zoomToExtent = iconData.zoomToExtent ?? false;
+
+                LOG.debug(`Centering and zooming to object's extent: ${JSON.stringify(objectBBox)}, Required Min Zoom Level: ${minZoomLevel}`);
+                await wmeSdk.Map.centerMapOnGeometry({geometry: objectGeometry});
+                await (zoomToExtent ? wmeSdk.Map.zoomToExtent({bbox: objectBBox}) : wmeSdk.Map.setZoomLevel({zoomLevel: maxZoomLevel}));
+
+                currentZoomLevel = await wmeSdk.Map.getZoomLevel();
+                if (currentZoomLevel > maxZoomLevel) {
+                    // This is higher than recommended zoom level for this action.
+                    LOG.debug(`${translationsInfo[122].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", maxZoomLevel)}`);
                 }
+                LOG.info(`Auto zoomed to level ${currentZoomLevel}`);
+            } catch (e) {
+                LOG.error(`Error auto zooming to selection: ${e}`);
+                return; // Allow the request to proceed, even if zooming fails.
+            }
 
-                if (autoZoom) {
-                    try {
-                        LOG.debug(`Auto zooming to selection for ${iconAction}: ${JSON.stringify(iconData)}`);
-                        const objectGeometry = iconData.affectedObject.geometry;
-                        const objectBBox = turf.bbox(objectGeometry);
-                        const minZoomLevel = /** @type {import('wme-sdk-typings').ZoomLevel} */(Math.max(ACTION_MIN_ZOOM[iconAction], wmeSdk.Map.MIN_ZOOM_LEVEL));
-                        const maxZoomLevel = /** @type {import('wme-sdk-typings').ZoomLevel} */(Math.min(ACTION_MAX_ZOOM[iconAction], wmeSdk.Map.MAX_ZOOM_LEVEL));
-                        const zoomToExtent = iconData.zoomToExtent ?? false;
+            let waitFor = 125;
+            if (currentZoomLevel < minZoomLevel) {
+                // This is lower than recommended zoom level for this action.
+                // Let's ask the user if they want to zoom in to the required level or cancel.
+                // Rejects if the user cancels, so it must stay outside the try/catch above.
+                const message = translationsInfo[98].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", minZoomLevel);
+                await new Promise((resolve, reject) => {
+                    WazeWrap.Alerts.confirm(SCRIPT_NAME, `${message}\r\n\r\n<em>Hint: ${translationsInfo[99]}.</em>`,
+                        () => resolve(),
+                        () => reject(`Zoom level too low. Current: ${currentZoomLevel}, Required: ${minZoomLevel}`),
+                        `${translationsInfo[59]}`, `${translationsInfo[60]}`
+                    );
+                });
+                waitFor = 1000;
+            }
 
-                        LOG.debug(`Centering and zooming to object's extent: ${JSON.stringify(objectBBox)}, Required Min Zoom Level: ${minZoomLevel}`);
-                        wmeSdk.Map.centerMapOnGeometry({geometry: objectGeometry});
-                        zoomToExtent ? wmeSdk.Map.zoomToExtent({bbox: objectBBox}) : wmeSdk.Map.setZoomLevel({zoomLevel: maxZoomLevel});
-
-                        const currentZoomLevel = wmeSdk.Map.getZoomLevel();
-                        if (currentZoomLevel < minZoomLevel) {
-                            // This is lower than recommended zoom level for this action.
-                            // Let's ask the user if they want to zoom in to the required level or cancel.
-                            // wmeSdk.Map.setZoomLevel({zoomLevel: minZoomLevel});
-                            const message = translationsInfo[98].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", minZoomLevel);
-                            WazeWrap.Alerts.confirm(SCRIPT_NAME, `${message}\r\n\r\n<em>Hint: ${translationsInfo[99]}.</em>`,
-                                () => waitAndResolve({waitFor: 1000, retValue: `User chose to continue with current zoom level: ${currentZoomLevel}, which is below the recommended level of ${minZoomLevel}`}),
-                                () => reject(`Zoom level too low. Current: ${currentZoomLevel}, Required: ${minZoomLevel}`),
-                                `${translationsInfo[59]}`, `${translationsInfo[60]}`
-                            );
-                        }
-                        else if (currentZoomLevel > maxZoomLevel) {
-                            // This is higher than recommended zoom level for this action.
-                            LOG.debug(`${translationsInfo[122].replace("{{current}}", currentZoomLevel).replace("{{recommended}}", maxZoomLevel)}`);
-                            waitAndResolve({waitFor: 125, retValue: `Zoom level too high. Current: ${currentZoomLevel}, Max: ${maxZoomLevel}. Zoomed to max level.`});
-                        }
-                        else {
-                            waitAndResolve({waitFor: 125});
-
-                        }
-                        LOG.info(`Auto zoomed to level ${wmeSdk.Map.getZoomLevel()}`);
-                    } catch (e) {
-                        LOG.error(`Error auto zooming to selection: ${e}`);
-                        waitAndResolve({waitFor: 0}); // Resolve anyway to allow the request to proceed, even if zooming fails.
-                    }
-                }
-                else {
-                    waitAndResolve({waitFor: 0});
-                }
-            });
+            // Sleep for a short duration to allow Data Models to update.
+            await new Promise((resolve) => setTimeout(resolve, waitFor));
         }
 
         async function _callConstructRequest() {
             try {
-                await _autoZoomToSelection().then(() => {
-                    constructRequest(iconAction);
-                });
+                await _autoZoomToSelection();
+                await constructRequest(iconAction);
             } catch (e) {
                 LOG.error(`Error sending request: ${e}`);
             }
@@ -3512,7 +3508,7 @@ function allSelectorsPresent(root, requiredSelectors) {
  * So only a close event matching the active issue's type is honoured.
  * @param {{type: import('wme-sdk-typings').IssueTrackerType|"unknown"}} event
  */
-function issuePanelClosedHandler({type}) {
+async function issuePanelClosedHandler({type}) {
     if (type !== activeIssue?.type) {
         LOG.debug(`Issue panel closed (${type}) doesn't match the active issue (${activeIssue?.type ?? "none"}); Ignoring.`);
         return;
@@ -3550,7 +3546,7 @@ async function setupIssuePanelActionIcons({id, type}) {
             panelSelector: ISSUE_PANEL_SELECTORS.map_update_request,
             requiredSelectors: ['div[class^="controlsContainer"]'],
             getSummary: async () => {
-                const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+                const mur = await wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
                 if (!mur) return "";
                 const description = `${mur.description ? "with" : "w/o"} description`.trim();
                 const details = await wmeSdk.DataModel.MapUpdateRequests.getUpdateRequestDetails({mapUpdateRequestId: Number(id)}).catch(() => null);
@@ -3562,22 +3558,22 @@ async function setupIssuePanelActionIcons({id, type}) {
                     `reported ${formatTimeAgo(mur.reportedOn)}`,
                 ].filter(Boolean).join(", ");
             },
-            shouldAddIcons: () => { // We will check if the MUR is open and not editable by the user before adding icons
-                const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+            shouldAddIcons: async () => { // We will check if the MUR is open and not editable by the user before adding icons
+                const mur = await wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
                 return Boolean(mur && mur.isOpen && !mur.isEditable);
             },
-            addIcons: (panel) => {
-                _addMurIcons(panel.querySelector('div[class^="controlsContainer"]'));
+            addIcons: async (panel) => {
+                await _addMurIcons(panel.querySelector('div[class^="controlsContainer"]'));
             }
         },
         [ISSUE_TYPES.edit_suggestion]: {
             panelSelector: ISSUE_PANEL_SELECTORS.edit_suggestion,
             requiredSelectors: ['div[class^="controlsContainer"]'],
-            getSummary: () => {
-                const es = wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+            getSummary: async () => {
+                const es = await wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
                 let editor;
                 if (es && es.modificationData && es.modificationData.createdBy) {
-                    editor = wmeSdk.DataModel.Users.getByUserName({userName: es.modificationData.createdBy});
+                    editor = await wmeSdk.DataModel.Users.getByUserName({userName: es.modificationData.createdBy});
                 }
                 return es ? `${es.suggestions.length} suggestion${es.suggestions.length === 1 ? "" : "s"}${editor ? ` by ${editor.userName}(${editor.rank + 1})` : ""}` : "";
             },
@@ -3586,7 +3582,7 @@ async function setupIssuePanelActionIcons({id, type}) {
                 // Rule 1: Must be an open ES
                 // Rule 2: Must not be in an editable area for the user
                 // Rule 3: If Rule 2 is false, then check if any of the edits require higher Rank editor to act.
-                const es = wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+                const es = await wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
                 if (!es) return false;
 
                 // Rule 1: Must be an open ES
@@ -3607,8 +3603,8 @@ async function setupIssuePanelActionIcons({id, type}) {
                 LOG.debug(`\tEdit Suggestion requiredRank: ${requiredRank}, userRank: ${userRank}`);
                 return requiredRank > userRank;
             },
-            addIcons: (panel) => {
-                _addEditSuggestionIcons(panel.querySelector('div[class^="controlsContainer"]'));
+            addIcons: async (panel) => {
+                await _addEditSuggestionIcons(panel.querySelector('div[class^="controlsContainer"]'));
             }
         }
         // Add new issue types here only — no other code changes needed
@@ -3616,6 +3612,8 @@ async function setupIssuePanelActionIcons({id, type}) {
 
     const issue = {id, type, summary: "", lockRanks: []};
     activeIssue = issue;
+    // Another issue opening, or the panel closing, supersedes this setup
+    const isStale = () => activeIssue !== issue;
     // The summary may need async data (e.g. fetched details); fill it in unless another issue became active meanwhile.
     Promise.resolve()
         .then(() => ISSUE_ICON_CONFIG[type]?.getSummary?.())
@@ -3645,9 +3643,10 @@ async function setupIssuePanelActionIcons({id, type}) {
         }
     }
 
-    function _addMurIcons(element){
+    async function _addMurIcons(element){
         LOG.debug("Adding MUR icons to the Map Update Request issue panel.");
-        const mur = wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+        const mur = await wmeSdk.DataModel.MapUpdateRequests.getById({mapUpdateRequestId: Number(id)});
+        if (isStale()) return;
         const $controlsContainerDiv = $(element);
         const $murIconContainerDiv = $controlsContainerDiv.children(`div#${KEYS_IDS.WMESTDMurIconContainer}`);
         const $solvedIcon = getActionIcon(ACTIONS.mur_solved, "to").data({affectedObject: mur, affectedObjectType: type, zoomToExtent: false});
@@ -3675,9 +3674,10 @@ async function setupIssuePanelActionIcons({id, type}) {
         LOG.debug('\tMUR icons added');
     }
 
-    function _addEditSuggestionIcons(element){
+    async function _addEditSuggestionIcons(element){
         LOG.debug("Adding Edit Suggestion icons to the Edit Suggestion issue panel.");
-        const es = wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+        const es = await wmeSdk.DataModel.EditSuggestions.getById({editSuggestionId: id});
+        if (isStale()) return;
         // ES objects don't have geometry, so add one only if it doesn't exist (in case SDK provides this in future)
         es.geometry = es.geometry ? es.geometry : turf.bboxPolygon(es.bbox).geometry;
         const $controlsContainerDiv = $(element);
@@ -3716,11 +3716,13 @@ async function setupIssuePanelActionIcons({id, type}) {
         }
 
         await waitForMapDataLoaded();
+        if (isStale()) return;
 
         if (!(await config.shouldAddIcons())) {
             LOG.debug(`\tPre-conditions not met; Skipping adding icons.`);
             return;
         }
+        if (isStale()) return;
 
         const findIssuePanel = () => overlayContainer.querySelector(config.panelSelector);
 
@@ -3733,7 +3735,7 @@ async function setupIssuePanelActionIcons({id, type}) {
         async function addIconsTo(panel) {
             try {
                 _resetIssuePanelContainer();
-                config.addIcons(panel);
+                await config.addIcons(panel);
             } catch (e) {
                 LOG.error(`\tError adding icons for ${issueType}: ${e}`);
             }
@@ -3757,7 +3759,7 @@ async function setupIssuePanelActionIcons({id, type}) {
             LOG.debug(`\tIssue panel and required selectors found; Disconnecting observer.`);
             observer.disconnect();
             issuePanelObserver = null;
-            await addIconsTo(panel);
+            await addIconsTo(panel).catch((e) => LOG.error(`\tError setting up ${issueType} icons: ${e}`));
         });
         issuePanelObserver.observe(overlayContainer, {childList: true, subtree: true});
     }
@@ -3778,11 +3780,17 @@ async function setupIssuePanelActionIcons({id, type}) {
 
     LOG.debug(`\tParent overlay container exists; Waiting briefly to ensure issue panel is fully rendered before adding icons.`);
     // Sleep is necessary since the issue panel may not be fully rendered or other scripts may be modifying the DOM. We will wait for 150ms before attempting to add icons.
-    setTimeout(setupIssuePanelIcons, 150, id, type);
+    setTimeout(() => {
+        setupIssuePanelIcons(id, type).catch((e) => LOG.error(`\tError setting up ${type} icons: ${e}`));
+    }, 150);
 }
 
 async function setupEditPanelActionIcons() {
     LOG.debug("Selection changed, setting up action icons if needed.");
+
+    // A newer selection change supersedes this one; checked after each await to avoid duplicate icons
+    const generation = ++editPanelGeneration;
+    const isStale = () => generation !== editPanelGeneration;
 
     // Reset requestSent flag
     requestSent = false;
@@ -3806,7 +3814,7 @@ async function setupEditPanelActionIcons() {
             addIcons: async (panel) => {
                 _addLockIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
                 await _addPHIcons(panel.querySelector(EDIT_SECTION_SELECTORS.lock_levels));
-                _addSatImageryIcons(panel.querySelector(EDIT_SECTION_SELECTORS.map_comment_header));
+                await _addSatImageryIcons(panel.querySelector(EDIT_SECTION_SELECTORS.map_comment_header));
             }
         },
         [FEATURES.venue]: {
@@ -3821,6 +3829,18 @@ async function setupEditPanelActionIcons() {
 
     async function _resetEditPanelContainer(editPanel) {
         LOG.debug("Resetting various edit panel containers that we may have created previously...");
+
+        // Look up everything async first, so the DOM changes below happen in one synchronous pass
+        let hasAlternateStreets = false;
+        if (selectedFeatures.objectType === FEATURES.segment) {
+            try {
+                hasAlternateStreets = (await getAllAlternateStreets(await getSegments(selectedFeatures.ids))).length > 0;
+            } catch (e) {
+                LOG.error(`\tError while retrieving alternate streets: ${e}`);
+            }
+        }
+        if (isStale()) return;
+
         const $lockContainerDiv = $(`#${KEYS_IDS.WMESTDLockContainer}`);
         if ($lockContainerDiv.length > 0) {
             LOG.debug("\tLock container found; Removing it.");
@@ -3851,7 +3871,7 @@ async function setupEditPanelActionIcons() {
             LOG.debug(`\tWrapping Alt Streets Label container if it is present? ${$altStreetsLabel.length > 0 ? "Yes" : "No"}.`);
             if ($altStreetsLabel.length > 0 && selectedFeatures.objectType === FEATURES.segment) {
                 let containerStyle = "display: flex; align-items: center; justify-content: flex-end;";
-                if (!$altStreetsLabel.is(':visible') && !getAllAlternateStreets(await getSegments(selectedFeatures.ids)).length) { // If the alt streets label is not visible and there are no alternate street IDs, we need to add a negative margin to the container to avoid extra space.
+                if (!$altStreetsLabel.is(':visible') && !hasAlternateStreets) { // If the alt streets label is not visible and there are no alternate street IDs, we need to add a negative margin to the container to avoid extra space.
                     LOG.debug("\tAlt Streets Label is not visible and there are no alternate street IDs; Adding negative margin to the container.");
                     containerStyle += ' margin-bottom: -2rem;';
                 }
@@ -3900,15 +3920,18 @@ async function setupEditPanelActionIcons() {
         let selectedFeature;
         if (selectedFeatures.objectType === FEATURES.map_comment) {
             try {
-                selectedFeature = wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedFeatures.ids[0]});
+                selectedFeature = await wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedFeatures.ids[0]});
             } catch (e) {
                 LOG.error(`\tError while getting affected features: ${e}`);
             }
         }
 
+        const affectedObject = selectedFeatures.objectType === FEATURES.map_comment ? selectedFeature : (await getSegment(selectedFeatures.ids[0]));
+        if (isStale()) return;
+
         const $lockContainerDiv = $(element).siblings(`div#${KEYS_IDS.WMESTDLockContainer}`);
         const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDPHazard}" style="display: inline-block;"></div>`);
-        const $hazardIcon = getActionIcon(ACTIONS.hazard).data({affectedObject: selectedFeatures.objectType === FEATURES.map_comment ? selectedFeature : (await getSegment(selectedFeatures.ids[0])), affectedObjectType: selectedFeatures.objectType, zoomToExtent: true});
+        const $hazardIcon = getActionIcon(ACTIONS.hazard).data({affectedObject, affectedObjectType: selectedFeatures.objectType, zoomToExtent: true});
         if ($lockContainerDiv.length === 0) {
             LOG.debug(`\tLock container not found; Adding PH icons directly after the lock levels section.`);
             $(`#${KEYS_IDS.WMESTDPHazard}`).remove();
@@ -3922,10 +3945,11 @@ async function setupEditPanelActionIcons() {
         LOG.debug('\tPH icons added');
     }
 
-    function _addSatImageryIcons(element) {
+    async function _addSatImageryIcons(element) {
         try {
             // Only add Sat Imagery icons if the selected feature is an area map comment.
-            const mapComment = wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedFeatures.ids[0]});
+            const mapComment = await wmeSdk.DataModel.MapComments.getById({mapCommentId: selectedFeatures.ids[0]});
+            if (isStale()) return;
             if (!mapComment || mapComment.isPoint) {
                 LOG.debug("Selected feature is not an area map comment; Not adding Sat Imagery icons.");
                 return;
@@ -3960,8 +3984,9 @@ async function setupEditPanelActionIcons() {
         try {
             LOG.debug("Adding City Seeding icons to the edit panel");
             const segment = await getSegment(selectedFeatures.ids[0]);
-            const primaryStreet = segment.primaryStreetId ? wmeSdk.DataModel.Streets.getById({streetId: segment.primaryStreetId}) : null;
-            const city = primaryStreet && primaryStreet.cityId ? wmeSdk.DataModel.Cities.getById({cityId: primaryStreet.cityId}) : null;
+            const primaryStreet = segment.primaryStreetId ? await wmeSdk.DataModel.Streets.getById({streetId: segment.primaryStreetId}) : null;
+            const city = primaryStreet && primaryStreet.cityId ? await wmeSdk.DataModel.Cities.getById({cityId: primaryStreet.cityId}) : null;
+            if (isStale()) return;
 
             // If there are no alternateStreetIds, we can add City Seeding icons.
             // Assumption: If there are alternateStreetIds, the segment is already seeded with a city.
@@ -4007,6 +4032,7 @@ async function setupEditPanelActionIcons() {
             LOG.debug("Adding Shields icons to the edit panel");
             const $element = $(element);
             const segment = await getSegment(selectedFeatures.ids[0]);
+            if (isStale()) return;
             const $altStreetsLabelContainerDiv = $element.parent(`div#${KEYS_IDS.WMESTDAltStreetsLabelContainer}`);
             const $iconContainer = $(`<div id="${KEYS_IDS.WMESTDShields}" style="display: inline-block;"></div>`);
             const $shieldsIcon = getActionIcon(ACTIONS.shields, "to").data({affectedObject: segment, affectedObjectType: FEATURES.segment, zoomToExtent: true});
@@ -4046,6 +4072,8 @@ async function setupEditPanelActionIcons() {
     }
 
     async function setupIconsForFeature(selectedFeatures, editPanel) {
+        if (isStale()) return null;
+
         const featureType = selectedFeatures.objectType;
         const config = FEATURE_ICON_CONFIG[featureType];
 
@@ -4058,6 +4086,7 @@ async function setupEditPanelActionIcons() {
             LOG.debug(`All required selectors found for ${featureType}.`);
             try {
                 await _resetEditPanelContainer(editPanel);
+                if (isStale()) return;
                 await config.addIcons(editPanel);
             } catch (e) {
                 LOG.error(`Error adding icons for ${featureType}: ${e}`);
@@ -4074,9 +4103,14 @@ async function setupEditPanelActionIcons() {
                 LOG.debug(`Required selectors found; Disconnecting observer.`);
                 observer.disconnect();
                 editPanelObserver = null;
-                await _resetEditPanelContainer(editPanel);
-                await config.addIcons(editPanel);
-                await setupIconActions();
+                try {
+                    await _resetEditPanelContainer(editPanel);
+                    if (isStale()) return;
+                    await config.addIcons(editPanel);
+                    await setupIconActions();
+                } catch (e) {
+                    LOG.error(`Error adding icons for ${featureType}: ${e}`);
+                }
             }
             else {
                 LOG.debug(`Required selectors still not found for ${featureType}. Waiting for next mutation.`);
@@ -4093,7 +4127,8 @@ async function setupEditPanelActionIcons() {
     }
 
     // Now get current selection to check whether we need to add icons
-    const selectedFeatures = wmeSdk.Editing.getSelection();
+    const selectedFeatures = await wmeSdk.Editing.getSelection();
+    if (isStale()) return null;
     LOG.debug(selectedFeatures);
 
     // Only proceed if one or more supported features are selected.
@@ -4111,7 +4146,9 @@ async function setupEditPanelActionIcons() {
 
     LOG.debug(`Setting up action icons for selected feature type: ${selectedFeatures.objectType}; Waiting briefly to ensure edit panel is fully rendered before adding icons.`);
     // Sleep is necessary since selection switch, without a deselection, triggers the event twice in quick succession, and the edit panel may not be fully rendered yet, or it contains old DOM elements.
-    setTimeout(setupIconsForFeature, 150, selectedFeatures, editPanel);
+    setTimeout(() => {
+        setupIconsForFeature(selectedFeatures, editPanel).catch((e) => LOG.error(`Error setting up action icons: ${e}`));
+    }, 150);
 }
 
 async function segmentChangeHandler({affectedObject}) {
@@ -4144,8 +4181,8 @@ async function segmentChangeHandler({affectedObject}) {
         }
         else if (segment.primaryStreetId) {
             // If a segment has its primaryStreetId set and the City is not None, we need to remove City Seeding icons.
-            const street = wmeSdk.DataModel.Streets.getById({streetId: segment.primaryStreetId});
-            const city = wmeSdk.DataModel.Cities.getById({cityId: street.cityId});
+            const street = await wmeSdk.DataModel.Streets.getById({streetId: segment.primaryStreetId});
+            const city = await wmeSdk.DataModel.Cities.getById({cityId: street.cityId});
             LOG.debug(`Primary street for segment ${segment.id} has empty or 'None' City?: ${city.isEmpty}`);
             toggleCitySeedingIcons(city.isEmpty);
         }
@@ -4169,7 +4206,7 @@ async function wmeEditHandler({affectedObjects}) {
 
 async function wmeUndoHandler() {
     LOG.debug("Undo event detected, checking if icons need to be updated.");
-    const selectedFeatures = wmeSdk.Editing.getSelection();
+    const selectedFeatures = await wmeSdk.Editing.getSelection();
     if (!selectedFeatures || selectedFeatures.objectType !== FEATURES.segment || !selectedFeatures.ids) {
         LOG.debug("No segment selected after undo, no action required.");
         return;
@@ -4195,8 +4232,8 @@ async function wmeSaveFinishedHandler({success}) {
 
     // As a precaution, we will check if any features are selected, and if so, re-add the icons to the edit panel,
     // since they may have been removed due to the panel being re-rendered after save.
-    const selectedFeatures = wmeSdk.Editing.getSelection();
-    if (!selectedFeatures || !Object.keys(FEATURES).includes(selectedFeatures.objectType) || !selectedFeatures.ids) {
+    const selectedFeatures = await wmeSdk.Editing.getSelection();
+    if (!selectedFeatures || !Object.values(FEATURES).includes(selectedFeatures.objectType) || !selectedFeatures.ids) {
         LOG.debug("No features selected after save, no action required for edit panel icons.");
     }
     else {
@@ -4219,19 +4256,20 @@ async function wmeSaveFinishedHandler({success}) {
 // Initialisation
 function init() {
 
-    wmeSdk = getWmeSdk({scriptId: SCRIPT_ID, scriptName: SCRIPT_NAME});
+    wmeSdk = getWmeSdk({scriptId: SCRIPT_ID, scriptName: SCRIPT_NAME, mode: "async"});
 
-    wmeSdk.Events.once({eventName: "wme-ready"}).then(() => {
+    wmeSdk.Events.once({eventName: "wme-ready"}).then(async () => {
         LOG.info("WME is now ready, initialising script...");
         LOG.warn(`DEBUG mode is ${DEBUG ? "enabled" : "disabled"}`);
         LOG.info(`AutoZoom is ${autoZoom ? "enabled" : "disabled"}`);
         LOG.info(`Automatically select location based Server/Channel is ${autoSelectServer ? "enabled" : "disabled"}`);
 
 
-        userRank = wmeSdk.State.getUserInfo().rank + 1; // WME ranks are 0-based, but we normalise it here
-        userName = wmeSdk.State.getUserInfo().userName;
-        userProfileUrl = normaliseWmeHostname(wmeSdk.DataModel.Users.getUserProfileLink({userName: userName}));
-        userEditableAreas = wmeSdk.State.getUserInfo().editableAreas;
+        const userInfo = await wmeSdk.State.getUserInfo();
+        userRank = userInfo.rank + 1; // WME ranks are 0-based, but we normalise it here
+        userName = userInfo.userName;
+        userProfileUrl = normaliseWmeHostname(await wmeSdk.DataModel.Users.getUserProfileLink({userName: userName}));
+        userEditableAreas = userInfo.editableAreas;
 
         //Loading translations
         localisation()
@@ -4250,7 +4288,10 @@ function init() {
         if (wmeStdTo !== null) { // Check if it's a PL open
             autoLockClick(); // TODO: Check that this is working as expected, as edit panel and other elements may not be fully loaded yet.
         }
-    });
+    }).catch((error) => LOG.error(`Error during WME ready event: ${error}`));
+
+    // The SDK doesn't handle rejections from async event handlers, so log them here
+    const logErrors = (handler) => (event) => handler(event).catch((e) => LOG.error(`Error in ${handler.name}: ${e}`));
 
     /*
         NOTE: This event may get triggered twice in succession, if the user changes selection, without de-selecting
@@ -4258,32 +4299,32 @@ function init() {
      */
     wmeSdk.Events.on({
         eventName: "wme-selection-changed",
-        eventHandler: setupEditPanelActionIcons
+        eventHandler: logErrors(setupEditPanelActionIcons)
     });
 
     wmeSdk.Events.on({
         eventName: "wme-after-edit",
-        eventHandler: wmeEditHandler
+        eventHandler: logErrors(wmeEditHandler)
     });
 
     wmeSdk.Events.on({
         eventName: "wme-after-undo",
-        eventHandler: wmeUndoHandler
+        eventHandler: logErrors(wmeUndoHandler)
     });
 
     wmeSdk.Events.on({
         eventName: "wme-save-finished",
-        eventHandler: wmeSaveFinishedHandler
+        eventHandler: logErrors(wmeSaveFinishedHandler)
     });
 
     wmeSdk.Events.on({
         eventName: "wme-issue-tracker-panel-opened", // Gets triggered for URs, and MPs, and MSs. But NOT for PURs!!
-        eventHandler: setupIssuePanelActionIcons
+        eventHandler: logErrors(setupIssuePanelActionIcons)
     });
 
     wmeSdk.Events.on({
         eventName: "wme-issue-tracker-panel-closed",
-        eventHandler: issuePanelClosedHandler
+        eventHandler: logErrors(issuePanelClosedHandler)
     });
 }
 
