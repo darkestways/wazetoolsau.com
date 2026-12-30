@@ -265,17 +265,6 @@
   .visible {
     visibility: visible;
   }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-    border-width: 0;
-  }
   .absolute {
     position: absolute;
   }
@@ -740,9 +729,6 @@
   .text-w-purple-900 {
     color: var(--color-w-purple-900);
   }
-  .lowercase {
-    text-transform: lowercase;
-  }
   .italic {
     font-style: italic;
   }
@@ -798,10 +784,6 @@
   .before\:bg-\[conic-gradient\(var\(--color-w-orange-900\)\,var\(--color-w-orange-400\)\,var\(--color-w-orange-50\)\,var\(--color-w-orange-400\)\,var\(--color-w-orange-900\)\)\]::before {
     content: var(--tw-content);
     background-image: conic-gradient(var(--color-w-orange-900),var(--color-w-orange-400),var(--color-w-orange-50),var(--color-w-orange-400),var(--color-w-orange-900));
-  }
-  .before\:bg-\[conic-gradient\(var\(--color-w-orange-900\)\,var\(--color-w-orange-400\)\,var\(--color-w-orange-200\)\,var\(--color-w-orange-50\)\,var\(--color-w-orange-200\)\,var\(--color-w-orange-400\)\,var\(--color-w-orange-900\)\)\]::before {
-    content: var(--tw-content);
-    background-image: conic-gradient(var(--color-w-orange-900),var(--color-w-orange-400),var(--color-w-orange-200),var(--color-w-orange-50),var(--color-w-orange-200),var(--color-w-orange-400),var(--color-w-orange-900));
   }
   @media (hover: hover) {
     .hover\:border-gray-200:hover {
