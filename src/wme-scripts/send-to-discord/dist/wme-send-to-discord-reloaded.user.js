@@ -2,7 +2,7 @@
 // @name            WME Send to Discord (Reloaded)
 // @namespace       https://greasyfork.org/en/users/1558508-darkest-ways-waze
 // @description     Script to send unlock/closures/Validations requests to Discord
-// @version         2026.12.22.02
+// @version         2026.12.30.01
 // @author          DarkestWays
 // @match           *://*.waze.com/*editor*
 // @exclude         *://*.waze.com/user/editor*
@@ -138,7 +138,8 @@ const _WHATS_NEW_LIST = { // New in this version
     '2026.12.17.02': "<b>New Feature(s):</b><ul><li>Custom Discord server emojis are now rendered in preview and sent to the server</li></ul>",
     '2026.12.21.01': "<b>Bug Fix(es):</b><ul><li>Ensure WME URLs are for production servers</li><li>Fix icons not showing for segments because of Waze's early Christmas gift a.k.a. HTML structure changes</li></ul>",
     '2026.12.22.01': "<b>Bug Fix(es):</b><ul><li>Sanitise WME URLs: Do not include UR/ES parameters for an unrelated action.</li></ul>",
-    '2026.12.22.02': "<b>Change(s):</b><ul><li>Show a venue's localised category in preview and Discord messages</li></ul>"
+    '2026.12.22.02': "<b>Change(s):</b><ul><li>Show a venue's localised category in preview and Discord messages</li></ul>",
+    '2026.12.30.01': "<b>Change(s):</b><ul><li>Better keyboard navigation of the request dialog box</li><li>Fix bug where icons in ES/UR panel disappeared after a save</li></ul>",
 };
 
 // Var declaration
@@ -276,9 +277,9 @@ const ISSUE_TYPES = {
  * Selectors for Issue Tracker panels in WME SDK:
  */
 const ISSUE_PANEL_SELECTORS = {
-    map_problem: '#ISSUE_WINDOW_MAP_PROBLEM',
+    // map_problem: '#ISSUE_WINDOW_MAP_PROBLEM', // Not in use
     map_update_request: '#ISSUE_WINDOW_UPDATE_REQUEST',
-    place_update_request: '#ISSUE_WINDOW_PLACE_UPDATE_REQUEST',
+    // place_update_request: '#ISSUE_WINDOW_PLACE_UPDATE_REQUEST', // Not in use, since WME SDK doesn't support this type of issue
     edit_suggestion: '#ISSUE_WINDOW_MAP_SUGGESTION',
 }
 const ES_STATUS = {
@@ -644,6 +645,13 @@ function getServerEmojiMap(countryCode) {
  */
 function renderDiscordMarkdown(source, countryCode, options = {}) {
     const serverEmojiMap = getServerEmojiMap(countryCode);
+    const urlHtml = (node, output, state) => discordMarkdown.htmlTag("a", output(node.content, state), {
+        href: discordMarkdown.markdownEngine.sanitizeUrl(node.target),
+        rel: "noopener noreferrer",
+        target: "_blank",
+        tabindex: "-1",
+    }, state);
+
     if (!customDiscordParser || !customDiscordHtmlOutput) {
         if (discordMarkdown?.rulesDefault && discordMarkdown?.rulesEmbed && discordMarkdown?.markdownEngine && discordMarkdown?.htmlTag) {
             const customRules = Object.assign({}, discordMarkdown.rulesDefault, discordMarkdown.rulesEmbed, {
@@ -666,6 +674,9 @@ function renderDiscordMarkdown(source, countryCode, options = {}) {
                         title: `:${node.key}:`,
                     }, false, state),
                 },
+                autolink: Object.assign({}, discordMarkdown.rulesDefault.autolink, {html: urlHtml}),
+                url: Object.assign({}, discordMarkdown.rulesDefault.url, {html: urlHtml}),
+                link: Object.assign({}, discordMarkdown.rulesEmbed.link, {html: urlHtml}),
             });
             customDiscordParser = discordMarkdown.markdownEngine.parserFor(customRules);
             customDiscordHtmlOutput = discordMarkdown.markdownEngine.outputFor(customRules, "html");
@@ -865,6 +876,19 @@ async function injectCss() {
         '.wmestd-subtitle { font-size: 0.9em; color: var(--disabled_text, #999); margin-top: 0.5em; }',
         `.wmestd-inline-flex-centered { display: inline-flex; align-items: center; gap: 0.25rem }`,
         '.wmestd-h3 { font-size: 1.25rem; }',
+        `#wmestd-cancel-btn:focus-visible {
+            box-shadow: 0 2px 0 var(--alarming_variant, #ff4e4e);
+            background-color: var(--surface_variant_red, #ffb7b7);
+        }`,
+        `#wmestd-send-btn:focus-visible {
+            box-shadow: 0 2px 0 var(--safe_variant, #4f8cc2);
+            background-color: var(--surface_variant_green, #b7ffb7);
+        }`,
+        `#wmestd-send-btn.btn-lightning:focus-visible {
+            box-shadow: 0 2px 0 var(--cautious_variant, #ff5500);
+            background-color: var(--surface_variant_orange, #ff9a00);
+        }`,
+        `html[data-wme-studio="on"] #${KEYS_IDS.WMESTDSatImages} { margin-right: 4rem; }`,
         `.wmestd-d-bot-tag-text {
             font-size: 0.8rem;
             font-weight: 600;
@@ -2188,8 +2212,8 @@ function getRequestModalHtml() {
             <div id="wmestd-reason-row" style="margin-bottom:10px;">
                 <label for="wmestd-reason"><strong>${translationsInfo[1]} *</strong></label>
                 <div class="wmestd-input-with-emoji">
-                    <textarea id="wmestd-reason" rows="3" style="flex:1; width:100%; resize:vertical;" placeholder="${translationsInfo[2]}"></textarea>
-                    <button type="button" class="wmestd-emoji-btn" data-target="wmestd-reason" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false">
+                    <textarea id="wmestd-reason" rows="3" style="flex:1; width:100%; resize:vertical; height:unset; field-sizing:content; min-block-size:1lh; max-block-size:3lh;" placeholder="${translationsInfo[2]}"></textarea>
+                    <button type="button" class="wmestd-emoji-btn" data-target="wmestd-reason" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false" tabindex="-1">
                         <i class="fa far fa-face-smile"></i>
                     </button>
                     <div id="wmestd-emoji-popover" class="wmestd-emoji-popover" hidden>
@@ -2203,8 +2227,8 @@ function getRequestModalHtml() {
             <div id="wmestd-details-row" style="margin-bottom:10px;">
                 <label for="wmestd-details"><strong>${translationsInfo[7]}</strong></label>
                 <div class="wmestd-input-with-emoji">
-                    <textarea id="wmestd-details" rows="3" style="flex:1; width:100%; resize:vertical;" placeholder="${translationsInfo[61]}"></textarea>
-                    <button type="button" class="wmestd-emoji-btn" data-target="wmestd-details" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false">
+                    <textarea id="wmestd-details" rows="3" style="flex:1; width:100%; resize:vertical; height:unset; field-sizing:content; min-block-size:1lh; max-block-size:3lh;" placeholder="${translationsInfo[61]}"></textarea>
+                    <button type="button" class="wmestd-emoji-btn" data-target="wmestd-details" title="Insert emoji" aria-label="Insert emoji" aria-expanded="false" tabindex="-1">
                         <i class="fa far fa-face-smile"></i>
                     </button>
                 </div>
@@ -2391,6 +2415,29 @@ function collectRequestViaModal(iconAction, context) {
         let renderedEmojiItems = [];
         let activeCategoryIdx = 0;
         let activeEmojiInputId = null;
+
+        async function keydownEventHandler(event) {
+            if (event.key === "Escape" && $modal.is(":visible")) {
+                event.stopPropagation();
+                event.preventDefault();
+                LOG.debug(`Escape key pressed, closing modal or emoji popover. ${event.currentTarget}`);
+
+                if ($emojiPopover.is(":visible")) {
+                    LOG.debug(`Closing emoji popover.`);
+                    const targetId = activeEmojiInputId;
+                    closeEmojiPopover();
+                    if (targetId) {
+                        document.getElementById(targetId)?.focus();
+                    }
+                } else {
+                    LOG.debug(`Closing modal.`);
+                    document.removeEventListener("keydown", this);
+                    clearModalErrors();
+                    $modal.hide();
+                    resolve({cancelled: true});
+                }
+            }
+        }
 
         function closeEmojiPopover() {
             $emojiPopover.prop("hidden", true);
@@ -2838,16 +2885,6 @@ function collectRequestViaModal(iconAction, context) {
                 closeEmojiPopover();
             }
         });
-        $modal.on("keydown", (e) => {
-            if (e.key === "Escape" && !$emojiPopover.prop("hidden")) {
-                e.stopPropagation();
-                const targetId = activeEmojiInputId;
-                closeEmojiPopover();
-                if (targetId) {
-                    document.getElementById(targetId)?.focus();
-                }
-            }
-        });
         $modal.on("click", "#wmestd-lock-level wz-checkable-chip", (event) => {
             selectLockLevelChip($(event.currentTarget));
             clearModalErrors();
@@ -2977,6 +3014,7 @@ function collectRequestViaModal(iconAction, context) {
                 satImagesCity: isSatelliteImageryType ? satImagesCity : null
             });
         });
+        document.addEventListener("keydown", keydownEventHandler);
 
         // Build initial preview and show modal
         buildPreview();
@@ -4146,6 +4184,38 @@ async function wmeUndoHandler() {
     await segmentChangeHandler({affectedObject: {objectType: FEATURES.segment, objectId: segment.id}});
 }
 
+async function wmeSaveFinishedHandler({success}) {
+    // When a save happens, and a MUR/ES panel is open, sometimes the added icons disappear.
+    // This is likely due to the panel being re-rendered, and we need to re-add the icons.
+
+    LOG.debug(`Save finished event detected, ${success ? "updating icons if it was successful." : "no action required, since it failed!"}.`);
+    if (!success) {
+        return;
+    }
+
+    // As a precaution, we will check if any features are selected, and if so, re-add the icons to the edit panel,
+    // since they may have been removed due to the panel being re-rendered after save.
+    const selectedFeatures = wmeSdk.Editing.getSelection();
+    if (!selectedFeatures || !Object.keys(FEATURES).includes(selectedFeatures.objectType) || !selectedFeatures.ids) {
+        LOG.debug("No features selected after save, no action required for edit panel icons.");
+    }
+    else {
+        await setupEditPanelActionIcons();
+    }
+
+    // Now check if any of the Issue Panels are open, and if so, re-add the icons to them,
+    // since they may have been removed due to the panel being re-rendered after save.
+    // I only check for Issue Panel Selectors that have been configured, since there are many other panels that aren't currently supported due to lack of WME SDK support.
+    for (const issuePanelSelector of Object.values(ISSUE_PANEL_SELECTORS)) {
+        if (document.querySelector(issuePanelSelector) && activeIssue) {
+            LOG.debug(`Issue Panel ${issuePanelSelector} is open with active issue ${activeIssue.id}, re-adding icons.`);
+            // In WME SDK v2.387, IssueTracker.getOpenIssue() returns OpenIssue {id: string, type: IssueTrackerType}, but current v2.385 doesn't have this method.
+            await setupIssuePanelActionIcons({id: activeIssue.id, type: activeIssue.type});
+            break; // Only one issue panel can be open at a time, so we can break after finding the first one.
+        }
+    }
+}
+
 // Initialisation
 function init() {
 
@@ -4199,6 +4269,11 @@ function init() {
     wmeSdk.Events.on({
         eventName: "wme-after-undo",
         eventHandler: wmeUndoHandler
+    });
+
+    wmeSdk.Events.on({
+        eventName: "wme-save-finished",
+        eventHandler: wmeSaveFinishedHandler
     });
 
     wmeSdk.Events.on({
